@@ -1,0 +1,12 @@
+.theos/
+packages/
+.DS_Store
+
+# Local-only: paid YouTube Plus binaries/extractions and the Gemini handover (never push these)
+*.deb
+/YTLite.dylib
+/YTLite/
+/com.dvntm.ytlite_*/
+/GEMINI.md
+/GEMINI - Copy.md
+/handover.md

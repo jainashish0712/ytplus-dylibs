@@ -1,0 +1,118 @@
+name: Build dylibs
+
+# Produces two separate dylibs on every push to main (or on demand):
+#   YTAnimBoost.dylib - faster animations + 120Hz hints, compiled from YTAnimBoost/
+#   YTLite.dylib      - YouTube Plus, extracted from the official release .deb (+ YTLite.bundle.zip it needs)
+# Both are uploaded as artifacts and attached to a DRAFT release (drafts are visible only to the repo owner).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      speed:
+        description: "YTAnimBoost speed (0.25-10). 2.0 = 2x faster, like Android animation scale 0.5x"
+        default: "2.0"
+        required: true
+        type: string
+      ytlite_version:
+        description: "YouTube Plus version from dayanch96/YTLite releases"
+        default: "6.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write # create the draft release
+
+jobs:
+  build:
+    name: Build YTAnimBoost.dylib + extract YTLite.dylib
+    runs-on: macos-latest
+    env:
+      SPEED: ${{ inputs.speed || '2.0' }} # push runs have no inputs
+      YTLITE_VERSION: ${{ inputs.ytlite_version || '6.0' }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build YTAnimBoost.dylib
+        run: |
+          mkdir -p out/YTAnimBoost
+          bash YTAnimBoost/build.sh "$SPEED" out/YTAnimBoost/YTAnimBoost.dylib
+
+      - name: Extract YTLite.dylib from the YouTube Plus .deb
+        run: |
+          if ! [[ "$YTLITE_VERSION" =~ ^[0-9A-Za-z.-]+$ ]]; then
+            echo "::error::ytlite_version has invalid characters: '$YTLITE_VERSION'"
+            exit 1
+          fi
+          url="https://github.com/dayanch96/YTLite/releases/download/v${YTLITE_VERSION}/com.dvntm.ytlite_${YTLITE_VERSION}_iphoneos-arm64.deb"
+          curl -fsSL --retry 3 -o ytplus.deb "$url" || { echo "::error::download failed: $url"; exit 1; }
+          python3 - ytplus.deb out/YTLite <<'EOF'
+          # Reads the .deb in memory (never extracts the untrusted tar to disk): ar -> data.tar.* -> files.
+          import gzip, io, lzma, os, sys, tarfile, zipfile
+          deb, out = sys.argv[1], sys.argv[2]
+          d = open(deb, "rb").read()
+          if d[:8] != b"!<arch>\n":
+              sys.exit("::error::not a .deb (ar archive)")
+          p, data = 8, None
+          while p + 60 <= len(d):
+              name, size = d[p:p + 16].decode().strip().rstrip("/"), int(d[p + 48:p + 58])
+              if name.startswith("data.tar"):
+                  data = (name, d[p + 60:p + 60 + size])
+              p += 60 + size + (size & 1)
+          if not data:
+              sys.exit("::error::no data.tar in .deb")
+          name, blob = data
+          if name.endswith((".lzma", ".xz")):
+              blob = lzma.decompress(blob)  # FORMAT_AUTO handles both legacy .lzma and .xz
+          elif name.endswith(".gz"):
+              blob = gzip.decompress(blob)
+          elif name != "data.tar":
+              sys.exit(f"::error::unsupported compression: {name}")
+          os.makedirs(out, exist_ok=True)
+          dylib, nbundle = False, 0
+          with tarfile.open(fileobj=io.BytesIO(blob)) as tar, \
+               zipfile.ZipFile(os.path.join(out, "YTLite.bundle.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+              for m in tar.getmembers():
+                  if not m.isfile():
+                      continue
+                  path = m.name.lstrip("./")
+                  if path.endswith("DynamicLibraries/YTLite.dylib"):
+                      body = tar.extractfile(m).read()
+                      if body[:4] not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                          sys.exit("::error::YTLite.dylib is not a Mach-O binary")
+                      open(os.path.join(out, "YTLite.dylib"), "wb").write(body)
+                      dylib = True
+                  elif "YTLite.bundle/" in path:
+                      z.writestr(path[path.index("YTLite.bundle/"):], tar.extractfile(m).read())
+                      nbundle += 1
+          if not dylib or not nbundle:
+              sys.exit(f"::error::missing from .deb: dylib={dylib} bundle_files={nbundle}")
+          print(f"YTLite.dylib extracted, YTLite.bundle.zip has {nbundle} files")
+          EOF
+          ls -la out/YTLite
+
+      - name: Upload YTAnimBoost artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: YTAnimBoost-${{ env.SPEED }}x
+          path: out/YTAnimBoost/YTAnimBoost.dylib
+          if-no-files-found: error
+
+      - name: Upload YTLite artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: YTLite-${{ env.YTLITE_VERSION }}
+          path: out/YTLite/
+          if-no-files-found: error
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: dylibs-${{ github.run_number }}
+          name: "Dylibs #${{ github.run_number }}: YTAnimBoost ${{ env.SPEED }}x + YTLite ${{ env.YTLITE_VERSION }}"
+          draft: true
+          files: |
+            out/YTAnimBoost/YTAnimBoost.dylib
+            out/YTLite/YTLite.dylib
+            out/YTLite/YTLite.bundle.zip
