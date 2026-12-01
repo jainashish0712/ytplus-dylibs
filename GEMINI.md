@@ -1,0 +1,184 @@
+# GEMINI.md: Handover. Publish `ytplus-dylibs` and get two dylibs from GitHub Actions
+
+> **Purpose:** Gemini picks up from a Claude Code session. All code is written and partly tested.
+> Your job: turn the `YTAnimBoost-changes/` folder from `C:\devroot\ig\combined-changes.zip` into a new
+> **public** GitHub repo named **`ytplus-dylibs`**, push it, and confirm the Actions run produces
+> **two separate dylibs**: `YTAnimBoost.dylib` and `YTLite.dylib`.
+
+- **Repo to create:** `ytplus-dylibs`, **public**, under the logged-in `gh` account.
+- **Source:** `C:\devroot\ig\combined-changes.zip`, folder `YTAnimBoost-changes/`. It holds the entire YouTube Plus (YTLite) source tree plus the new files, and it's already laid out as the repo root.
+- **Working folder to create:** `C:\devroot\ig\ytplus-dylibs`
+- **Last updated:** 2026-11-30
+
+---
+
+## 0. Must-honor constraints
+1. **Only push the contents of `YTAnimBoost-changes/`.** Don't push the rest of `combined-changes.zip`. The `highfpslib-no80-changes/` and `InstagramDash1440p/` folders are other projects.
+2. **Never push paid binaries.** The folder contains none, and its `.gitignore` also blocks `*.deb`, `YTLite.dylib` and this `GEMINI.md`. Check with `git status` before committing.
+3. **Don't touch `C:\devroot\ig\YTLite`.** It's the user's clone of `dayanch96/YTLite`; leave it as it is.
+4. **Don't edit `YTAnimBoost/` or the workflow before the first CI run.** The first run is the first real compile. If it fails, fix only the reported root cause.
+5. Report outcomes truthfully. If a step fails, say so and quote the error.
+
+---
+
+## 1. What is in `YTAnimBoost-changes/`
+
+That's the entire YTLite source (Makefile, `.x` and `.h` files, `Utils/`, `layout/`, `Resources/`, `FAQs/`, README, upstream workflows), plus:
+
+| Path | Status | What it is |
+|---|---|---|
+| `YTAnimBoost/YTAnimBoost.m` | new | Tweak: `window.layer.speed` (faster animations) + an 80–120Hz `preferredFrameRateRange` on each `CAAnimation`. Plain ObjC runtime, so no Substrate dependency. |
+| `YTAnimBoost/build.sh` | new | Compiles on macOS with `xcrun clang`. Validates speed (0.25–10), ad-hoc signs, and fails if the result links Substrate or ElleKit. |
+| `.github/workflows/build-dylibs.yml` | new | **The workflow.** Runs on push to `main` and by hand. |
+| `.github/workflows/main.yml` | modified | One line: adds `CADisableMinimumFrameDurationOnPhone = True` to the IPA Info.plist, which iOS requires before it allows more than 60Hz. |
+| `.gitignore` | modified | Blocks `*.deb`, `YTLite.dylib`, extraction folders and `GEMINI.md`. |
+| `GEMINI.md` | new | This handover. It's gitignored, so it isn't pushed. |
+
+`build-dylibs.yml` uses one `macos-latest` job. It:
+1. Builds `YTAnimBoost.dylib`.
+2. Downloads `https://github.com/dayanch96/YTLite/releases/download/v6.0/com.dvntm.ytlite_6.0_iphoneos-arm64.deb` and extracts `YTLite.dylib` plus `YTLite.bundle.zip`, in memory with Python's standard library.
+3. Uploads **two artifacts**:
+   - `YTAnimBoost-2.0x`, containing `YTAnimBoost.dylib`
+   - `YTLite-6.0`, containing `YTLite.dylib` and `YTLite.bundle.zip`
+4. Creates a **draft** release `dylibs-<run#>` with all three files. Drafts are visible only to the owner.
+
+The upstream workflows `main.yml` and `cyan_ts.yml` only run when started by hand, so they won't run on push.
+
+---
+
+## 2. Steps (PowerShell)
+
+```powershell
+# 0. Extract ONLY the YTAnimBoost-changes folder into a fresh C:\devroot\ig\ytplus-dylibs
+cd C:\devroot\ig
+if (Test-Path ytplus-dylibs) { throw "C:\devroot\ig\ytplus-dylibs already exists - stop and ask the user" }
+if (Test-Path YTAnimBoost-changes) { throw "C:\devroot\ig\YTAnimBoost-changes already exists - stop and ask the user" }
+tar -xf combined-changes.zip YTAnimBoost-changes
+Rename-Item YTAnimBoost-changes ytplus-dylibs
+cd ytplus-dylibs
+
+# 1. Check gh and create the repo (no push yet), then allow Actions to write releases
+gh auth status                                   # must show a logged-in account with 'repo' scope
+$login = gh api user --jq .login
+git init -b main
+gh repo create ytplus-dylibs --public --source . --remote origin --description "YTAnimBoost (faster animations + 120Hz) and YouTube Plus dylibs built by GitHub Actions"
+gh api -X PUT "repos/$login/ytplus-dylibs/actions/permissions/workflow" -f default_workflow_permissions=write
+
+# 2. Stage and check: about 59 files; NO .deb, NO YTLite.dylib, NO GEMINI.md
+git add .
+git status --short
+#   If any .deb, YTLite.dylib or GEMINI.md is listed, STOP and fix .gitignore.
+
+# 3. Commit and push. The push starts the "Build dylibs" workflow.
+git commit -m "YouTube Plus source + YTAnimBoost + dylib build workflow"
+git push -u origin main
+```
+
+## 3. Get the dylibs
+
+```powershell
+gh run list -R "$login/ytplus-dylibs" --workflow build-dylibs.yml --limit 1
+gh run watch <RUN_ID> -R "$login/ytplus-dylibs" --exit-status
+gh run download <RUN_ID> -R "$login/ytplus-dylibs" -D C:\devroot\ig\ytplus-dylibs-out
+gh release list -R "$login/ytplus-dylibs"        # draft "Dylibs #1: YTAnimBoost 2.0x + YTLite 6.0"
+```
+
+**Expected result:**
+```
+C:\devroot\ig\ytplus-dylibs-out\YTAnimBoost-2.0x\YTAnimBoost.dylib
+C:\devroot\ig\ytplus-dylibs-out\YTLite-6.0\YTLite.dylib          (39,144,352 bytes for 6.0)
+C:\devroot\ig\ytplus-dylibs-out\YTLite-6.0\YTLite.bundle.zip     (18 files)
+```
+
+**Other speeds or versions:** on the Actions tab, open **Build dylibs**, click **Run workflow**, and set `speed` and `ytlite_version`. Or from the CLI:
+`gh workflow run build-dylibs.yml -R "$login/ytplus-dylibs" -f speed=1.5 -f ytlite_version=6.0`
+
+---
+
+## 4. Verification posture
+
+**Proven locally (Windows, before handover):**
+- The workflow's Python extraction code (taken from the YAML), run on the real 6.0 `.deb`, produced a `YTLite.dylib` **byte-identical** to the user's local one and a bundle zip with 18 files including `Info.plist`. A non-`.deb` input fails with `::error::not a .deb`.
+- The `build.sh` speed check rejects `abc`, `50`, `0.2`, an empty value and `1.5.5`, and accepts `2.0`, `2`, `0.25` and `10`.
+- All workflow YAML parses. `build.sh` passes `bash -n`. The `.sh` and `.yml` files use LF line endings.
+- The folder holds 60 files (8.8 MB), with no `.deb` and no `YTLite.dylib`.
+
+**NOT yet proven (the first CI run proves it):**
+- **`YTAnimBoost.m` has never been compiled**, because there was no Xcode on the Windows machine. If it fails, the compiler error in the "Build YTAnimBoost.dylib" step is the thing to fix.
+- That `softprops/action-gh-release` (pinned to the same SHA upstream uses) behaves the same on a macOS runner.
+- Behaviour on a device: speed, 120Hz, and whether video playback stays at normal speed.
+
+## 5. If something fails
+| Symptom | Likely cause or fix |
+|---|---|
+| "Create draft release" fails with 403 | Workflow permissions are still read-only. Re-run the `gh api -X PUT ... default_workflow_permissions=write` command from step 1, then `gh run rerun <RUN_ID>`. |
+| `gh repo create` says the name already exists | Stop and ask the user. Don't push to a repo you didn't create. |
+| `download failed: ...` | That `ytlite_version` has no `_iphoneos-arm64.deb` asset. Check `gh release view v<ver> -R dayanch96/YTLite`. |
+| `unsupported compression: data.tar.zst` | A future YouTube Plus .deb switched to zstd. Install zstd on the runner (`brew install zstd`), decompress `data.tar.zst` before the tarfile step, and keep the in-memory approach. |
+| Compiler error in `YTAnimBoost.m` | Fix only the reported error. Don't restructure the tweak. |
+| No run appears after the push | Check that Actions is enabled in the repo settings and that the push went to the **`main`** branch. |
+
+## 6. How the user will use the outputs
+- **`YTLite.dylib`** links `@rpath/CydiaSubstrate.framework`, so the injector must supply Substrate or ElleKit (cyan and Feather do).
+- **`YTLite.bundle`** (unzipped) must be placed in the app's root folder. The open-source loader looks for `[NSBundle mainBundle] pathForResource:@"YTLite" ofType:@"bundle"`. That's from the 3.0.1 source; it is assumed to be unchanged in 6.0, not verified. YouTube Plus 6.0 still needs its subscription.
+- **`YTAnimBoost.dylib`** needs nothing extra.
+- **For 120Hz,** the IPA's Info.plist must contain `CADisableMinimumFrameDurationOnPhone = YES`. Without it the faster animations still work, but iOS keeps the screen at 60Hz. At launch the tweak logs `[YTAnimBoost] speed=... maxFPS=... CADisableMinimumFrameDurationOnPhone=...` to the console.
+- **Public repo:** anyone signed in to GitHub can download artifacts from a public repo. `YTLite.dylib` is already publicly downloadable from dayanch96's releases, but this makes another copy. The release itself is a draft and stays private.
+
+---
+
+## 7. Round 2 (2026-12-01): device test showed NO speed-up, so this round ships a diagnostic build
+The user injected `YTAnimBoost.dylib` and saw no change in animation speed. The cause is unknown: the dylib may not be loading, YouTube may reset the window speed, or YouTube may drive its animations with display links that `layer.speed` doesn't touch. This round only adds measurement; **the tweak's behaviour is unchanged**.
+
+Changed files (copy them over the existing `ytplus-dylibs` checkout and push to `main`; nothing else changes):
+- `YTAnimBoost/YTAnimBoost.m`: adds a `#if YTAB_DIAG` on-screen panel. It shows each window's layer.speed, a 1.0s self-test animation's real duration, CA animation counts by calling binary, display links by calling binary, and the maxFPS / plist key / Low Power state. The normal build compiles none of it.
+- `YTAnimBoost/build.sh`: honours `EXTRA_CFLAGS`.
+- `.github/workflows/build-dylibs.yml`: also builds `YTAnimBoost-diag.dylib`. It's added to the `YTAnimBoost-<speed>x` artifact and to the draft release.
+
+```powershell
+# from inside the ytplus-dylibs checkout (NOT C:\devroot\ig\YTLite)
+tar -xf C:\devroot\ig\combined-changes.zip YTAnimBoost-changes/YTAnimBoost YTAnimBoost-changes/.github/workflows/build-dylibs.yml
+Copy-Item -Recurse -Force YTAnimBoost-changes\* .   ; Copy-Item -Recurse -Force YTAnimBoost-changes\.github .
+Remove-Item -Recurse -Force YTAnimBoost-changes
+git add -A
+git status --short     # expect: M YTAnimBoost/YTAnimBoost.m, M YTAnimBoost/build.sh, M .github/workflows/build-dylibs.yml, A YTAnimBoost/check-dylib.py
+git commit -m "YTAnimBoost: diagnostic build + LiveContainer load check" ; git push
+```
+This is the first compile of the diag code. If it fails, fix only the reported error.
+The user injects **`YTAnimBoost-diag.dylib` instead of** `YTAnimBoost.dylib` (never both) and sends screenshots of the panel.
+
+## 8. LiveContainer (the user's actual setup: iPhone, no Mac, latest YouTube inside LiveContainer)
+- **CI gate:** the step "Check both dylibs can load in LiveContainer" runs `YTAnimBoost/check-dylib.py`. It fails the run unless every dylib has a plain arm64 slice, is MH_DYLIB, and depends only on `/usr/lib/`, `/System/Library/` or `@rpath/CydiaSubstrate.framework/CydiaSubstrate`. LiveContainer's TweakLoader dlopens that last one from its own Frameworks folder before any tweak loads. Tested locally: the real YTLite 6.0 passes; a jailbreak dependency path, an arm64e-only slice and a non-Mach-O file all fail.
+- **User setup in LiveContainer**, per LiveContainer's docs at livecontainer.github.io/docs/guides/tweaks:
+  1. In the Tweaks tab, create a folder (e.g. `YTPlus`) and put `YTLite.dylib` plus **one** of `YTAnimBoost.dylib` / `YTAnimBoost-diag.dylib` in it.
+  2. In YouTube's app settings in LiveContainer, set **Tweak Folder** to that folder. Leave "Don't Inject TweakLoader" and "Don't Load TweakLoader" off.
+  3. LiveContainer signs the tweaks before launch automatically; the `Sign` button in the Tweaks tab forces it.
+  4. **`YTLite.bundle` does not go in the tweak folder.** TweakLoader only loads `.dylib`/`.framework` files. YTLite finds its bundle with `[NSBundle mainBundle] pathForResource:@"YTLite" ofType:@"bundle"`, and under LiveContainer mainBundle is the guest YouTube.app. So unzip `YTLite.bundle.zip` and put the `YTLite.bundle` folder **inside LiveContainer's `Applications/<YouTube>.app/` folder**. The 6.0 binary contains the `YTLite`, `mainBundle`, `pathForResource:ofType:` and `bundleWithPath:` strings, which matches the 3.0.1 lookup; that it is the same code is inferred, not proven.
+  5. If a dylib fails to load, LiveContainer shows a **"Failed to load tweaks"** alert with the dlopen error. If no alert appears, the dylibs loaded.
+- **Diag panel line `loaded:`** shows whether TweakLoader, CydiaSubstrate and YTLite.dylib are in the process, and whether `YTLite.bundle` is found in the app. **`plistKey app=… host(…)=…`** shows the 120Hz Info.plist key in YouTube's plist and in LiveContainer's own (the real process). Which one Core Animation reads under LiveContainer is unverified.
+- **Update, same day: the user confirmed both tweaks load in LiveContainer.** The Tweak Folder hadn't been set. Next open question: is 120Hz actually active? The diag panel now has a **`120Hz probe`** line: every 10s it runs a 1s CADisplayLink asking for 80–120Hz and shows the measured rate (≈120 = this process may render at 120Hz, ≈60 = capped). That probe is also counted under "display links started by" as YTAnimBoost-diag.dylib.
+- **Diag perf:** the caller-image lookup (`dladdr`) is now cached per call site, so the diag build doesn't add main-thread lag while the user compares touch latency with and without the tweak.
+
+## 9. Round 3 (2026-12-01): no ads, 1440p default, touch-delay analysis
+The user wants three things: no ads, a default quality of 1440p (or the closest available) with a small picker, and an analysis of YouTube's own touch delay followed by a fix. **Same three files as §7 change again** (`YTAnimBoost/YTAnimBoost.m`, `YTAnimBoost/check-dylib.py` unchanged, `.github/workflows/build-dylibs.yml`). Copy them and push the same way.
+- **New CI job `upstream` (ubuntu):** builds PoomSmart's MIT-licensed **YouTube-X** (ad blocking, commit 9a8e60a, 2026-10-23) and **YouChooseQuality** (default quality + a picker in YouTube Settings, commit 700ed1c, 2026-10-06), **unmodified**, with the exact Theos/toolchain/SDK setup from `.github/actions/build-tweaks` and the YouTubeHeader/PSHeader commits pinned. It uses `THEOS_PACKAGE_SCHEME=rootless`, so the dylibs link `@rpath/CydiaSubstrate`, which LiveContainer provides; check-dylib.py enforces this. Artifact: `NoAds-DefaultQuality` (`YouTubeX.dylib`, `YouChooseQuality.dylib`, `YouChooseQuality.bundle.zip`).
+- **New job `release`:** creates one draft release with every file, using `gh`. softprops was removed, since two jobs can't safely share one draft.
+- **YTAnimBoost normal build:** registers fallback values for YouChooseQuality's preferences (enabled, `144060` = 1440p60 for all 5 scenarios). The user's own picks in YouChooseQuality's settings override them.
+- **Diag build adds:**
+  - whether YouTubeX and YouChooseQuality are loaded
+  - whether their YouTube target classes exist in this YouTube version
+  - the formats offered for the current video
+  - per-touch timings: down→first reaction, up→first reaction, up→action, and which recognizer or control fired
+  - the worst up→action time
+  - views whose taps wait for a double tap
+  - a **tap-the-panel experiment** that sets `delaysContentTouches = NO` on every scroll view; relaunching turns it off
+  - The panel is now at the bottom, above the tab bar.
+- **Not proven yet:** that the upstream job builds against the pinned header commit (the headers are newer than the tweaks), and that 1440p is offered at all to a sideloaded YouTube. YTUHD's README says sideloaded apps often lose the private entitlements needed for hardware VP9 decode, and YouTube's software VP9 decoder was removed in 20.47.3. The panel's `formats offered` line will show it.
+- **User setup:** put `YouTubeX.dylib` and `YouChooseQuality.dylib` in the same LiveContainer tweak folder. Unzip `YouChooseQuality.bundle.zip` into LiveContainer's `Applications/YouTube.app/`, next to `YTLite.bundle`; it provides the settings labels. If YouTube Plus stays installed, leave its own "Playback quality" settings at Default so the two don't fight.
+
+## 10. Round 4 (2026-12-01): touch-delay fix shipped directly, at the user's request ("delay is <500ms, fix it")
+`YTAnimBoost/YTAnimBoost.m` only. The **normal build** now removes the two standard iOS waits:
+1. `UIScrollView.delaysContentTouches` is forced to NO through the setter hook plus `didMoveToWindow`. It removes the ~150ms hold before cells and buttons in feeds react; dragging still cancels the touch.
+2. On every tap recognizer with `numberOfTapsRequired >= 2`, UIKit's private `maximumIntervalBetweenSuccessiveTaps` is lowered to `DOUBLE_TAP_WINDOW` (0.2s), guarded by `respondsToSelector`, and only ever lowered. Single taps that wait on a double tap fire sooner. Double taps (e.g. seek) still work if the second tap comes within 0.2s.
+The diag panel's touch-delay experiment and the panel tap were removed. The panel ignores touches again and shows `touch fixes: … on N recognizers`. If N is 0, the private property isn't present on this iOS version.
+Not proven: the private property name on the user's iOS version (the panel's N shows it), and whether YouTube's remaining delay has another cause (the panel's `LAST TOUCH` / `worst up->action` lines show it).

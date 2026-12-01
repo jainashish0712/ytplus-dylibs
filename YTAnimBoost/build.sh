@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds YTAnimBoost.dylib (needs macOS + Xcode). Usage: build.sh [speed=2.0] [output=YTAnimBoost.dylib]
+# Diagnostic build (on-screen panel): EXTRA_CFLAGS=-DYTAB_DIAG=1 build.sh 2.0 YTAnimBoost-diag.dylib
 set -euo pipefail
 
 SPEED="${1:-2.0}"
@@ -13,7 +14,7 @@ fi
 
 xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -Wall \
   -miphoneos-version-min=14.0 \
-  "-DANIM_SPEED=((float)$SPEED)" \
+  "-DANIM_SPEED=((float)$SPEED)" ${EXTRA_CFLAGS:-} \
   -framework UIKit -framework QuartzCore \
   -install_name @rpath/YTAnimBoost.dylib \
   "$DIR/YTAnimBoost.m" -o "$OUT"
