@@ -182,3 +182,75 @@ The user wants three things: no ads, a default quality of 1440p (or the closest 
 2. On every tap recognizer with `numberOfTapsRequired >= 2`, UIKit's private `maximumIntervalBetweenSuccessiveTaps` is lowered to `DOUBLE_TAP_WINDOW` (0.2s), guarded by `respondsToSelector`, and only ever lowered. Single taps that wait on a double tap fire sooner. Double taps (e.g. seek) still work if the second tap comes within 0.2s.
 The diag panel's touch-delay experiment and the panel tap were removed. The panel ignores touches again and shows `touch fixes: … on N recognizers`. If N is 0, the private property isn't present on this iOS version.
 Not proven: the private property name on the user's iOS version (the panel's N shows it), and whether YouTube's remaining delay has another cause (the panel's `LAST TOUCH` / `worst up->action` lines show it).
+
+## 11. Round 5 (2026-12-01): built-in ad blocker + miniplayer single tap
+- **New `YTAnimBoost/YTNoAds.m`**, compiled into YTAnimBoost.dylib; `build.sh` compiles both `.m` files. It is a plain-runtime port (no Substrate) of PoomSmart/YouTube-X @9a8e60a (MIT): every ad hook, covering video ads, feed/search/watch-next sections, YTArraySectionViewModel entries, external ad slots, Shorts ads, the product list and product overlay. It also adds the older YouTube-X hooks YouTube Plus 3.0.1 carries: the ads context decorators, isMonetized, the YTSectionListViewController promoted sections, and the elementData ad-logging check (no description scan). It removes ads from the data, so no placeholder cells remain. 30 hooks; missing targets are skipped, and the diag panel's `ads:` line lists them with blocked counts. It doesn't port YouTube-X's non-ad hooks (background playback, upgrade dialog). It does keep YouTube-X's `post_shelf` rule, which hides all community-post shelves.
+- **Miniplayer:** at touch-down, double-tap recognizers on views narrower than 60% of the window are set to Failed, so the single tap (expand) fires on finger-up. "Double-tap" means `numberOfTapsRequired >= 2`, or a waited-on recognizer whose class name contains "DoubleTap". Pan and long-press are untouched. Panel: `miniplayer double-taps skipped N`.
+- Not proven: compile, the hooks against the user's YouTube version (panel `ads: … missing …`), and whether YouTube's miniplayer double-tap is attached to the small player view (if `skipped` stays 0, it isn't).
+
+## 12. Round 6 (2026-12-01): everything in one pass, with crash-safe fallbacks (user: no more roundtrips)
+`YTAnimBoost/YTNoAds.m` was rewritten and `YTAnimBoost/YTAnimBoost.m` hardened. Nothing else changed.
+- **Ads, 4 layers (40 hooks):** (1) request/response: no ad context or signals, empty ad lists; (2) data: feed, search, watch-next, entries, ad slots, Shorts; (3) element: an ad element builds nothing, as in YouTube Plus 3.0.1; (4) layout: `ASCollectionView sizeForElement:` returns CGSizeZero for a node with an exact ad marker, as in YouTube Plus 3.0.1's statement_banner handling. Also added: paid-promotion cards (`setPaidContentWithPlayerData:`, `player_overlay_paid_content`) and NoYTPremium promo/upsell pop-ups. Most of these selectors also appear in the YouTube Plus 6.0 binary. The `sizeForElement:` / `isValidSlotType:` / `displaySections…` hooks don't appear there and are guarded like everything else.
+- **Fallbacks:** every filter runs in `@try` and returns YouTube's unmodified data on any exception (`errors caught N` on the diag panel). The original method is always called outside the `@try`. Every class or selector is looked up by name; missing ones are skipped and listed. The elementData cache uses weak, pointer-identity keys.
+- **Miniplayer:** a double-tap recognizer is failed at touch-down if its view is drawn narrower than 60% of the window. Fallback: or if the touched view is inside a "*Player*" view 80pt to 60% wide. Each state change is in `@try`.
+- **Touch/120Hz fallbacks:** the private tap-interval KVC and the CAAnimation copy/hint are each in `@try`; on failure the system default is kept.
+- Still unproven: compile (first CI run), and on-device behaviour.
+
+## 13. Round 7 (2026-12-01): AnimBoost.dylib, a separate tweak for ANY app (3 separate dylibs now)
+- **New `AnimBoost/AnimBoost.m` + `AnimBoost/AnimBoost.plist`**: a generic tweak, only Apple classes, no Substrate. Built in the macOS job with `SOURCES=AnimBoost/AnimBoost.m bash YTAnimBoost/build.sh`; `build.sh` now takes `SOURCES` and derives `-install_name` from the output name. It gets its own separate **artifact `AnimBoost`** and is attached to the draft release. `check-dylib.py` covers it.
+  - Window `layer.speed` with a continuous clock (timeOffset): lowering the speed at runtime doesn't freeze spinners.
+  - Refresh rate is **forced max (120) or forced 60, never in between**, applied to animations and to display links the app didn't configure. Display links are skipped when a game engine (Unity, Godot, Unreal, cocos2d) is loaded.
+  - **Floating HUD** in the app's own key window (deliberately not a separate window, to avoid status-bar, rotation and key-window side effects):
+    - a draggable, edge-snapping pill `2x · 120`
+    - tap it for runtime selectors: **speed `Off | 1.25x | 1.5x | 2x | 3x | 4x`** and **`60Hz | 120Hz`**
+    - a status line with a 120Hz probe, the host plist key, Low Power and whether the config was found
+    - "Hide HUD" and "Reset"; a 3-finger long press restores the HUD
+    - choices are saved per app in NSUserDefaults
+  - Config precedence: HUD > plist `Apps[bundleID]` > plist globals > defaults. `Enabled: false` makes it do nothing in that app.
+- **`YTAnimBoost.m`**: its hint is now forced `(max,max,max)` instead of 80–max (the diag probe too). Speed and 120Hz are applied only if `ANIMBOOST_CORE` is unset one run-loop turn after launch. AnimBoost sets it in its constructor, so with both in YouTube the HUD controls speed and nothing doubles. The diag panel shows `speed/120Hz owner`.
+- **User setup (LiveContainer):** put `AnimBoost.dylib` (plus `AnimBoost.plist` if wanted) in an app's tweak folder, or in the root `Tweaks` folder for all apps. First targets: Spotify, Google Photos and other Google apps.
+- Not proven: compile, the HUD's look and behaviour on device, and 120Hz under LiveContainer (depends on LiveContainer's own Info.plist key, which the HUD status line shows).
+
+## 14. Round 8 (2026-12-02): separate directories + independent CI jobs. Push to the SAME branch (`main`)
+**Layout** (repo root = the zip's `YTAnimBoost-changes/` folder):
+- `AnimBoost/`: generic any-app tweak (`AnimBoost.m`, `AnimBoost.plist`)
+- `YTAnimBoost/`: YouTube-only tweak (`YTAnimBoost.m`, `YTNoAds.m`)
+- `tools/`: shared `build-dylib.sh <speed> <out.dylib> <sources...>` and `check-dylib.py`. These **moved** from `YTAnimBoost/build.sh` and `YTAnimBoost/check-dylib.py`, which no longer exist.
+
+**CI** (`build-dylibs.yml`): independent jobs `animboost` (macOS), `youtube` (macOS: YTAnimBoost + diag, plus YTLite extraction) and `upstream` (Linux, optional extras). `release` runs with `!cancelled()` and attaches whatever was built, so one failure doesn't hide the others.
+**Artifacts from one push:** `AnimBoost`, `YTAnimBoost-2.0x`, `YTLite-6.0`, `NoAds-DefaultQuality`, plus one draft release `dylibs-<run#>` containing them all.
+
+**Sync the checkout** (mirror, so the two moved files are deleted in the repo too), commit, then push to `main`:
+```powershell
+cd C:\devroot\ig
+if (Test-Path YTAnimBoost-changes) { throw "C:\devroot\ig\YTAnimBoost-changes already exists - stop and ask the user" }
+tar -xf combined-changes.zip YTAnimBoost-changes
+robocopy YTAnimBoost-changes ytplus-dylibs /MIR /XD .git /NFL /NDL /NJH /NJS
+if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }
+Remove-Item -Recurse -Force YTAnimBoost-changes
+cd ytplus-dylibs
+git add -A
+git status --short   # expect: A AnimBoost/*, A tools/*, D YTAnimBoost/build.sh, D YTAnimBoost/check-dylib.py, M ... (no .deb, no YTLite.dylib, no GEMINI.md)
+git commit -m "AnimBoost (any app) + separate directories and independent CI jobs"
+git push origin main
+```
+If `C:\devroot\ig\ytplus-dylibs` is not the checkout, clone it first (`gh repo clone <login>/ytplus-dylibs C:\devroot\ig\ytplus-dylibs`). Never run this against `C:\devroot\ig\YTLite`.
+
+## 15. Round 9 (2026-12-01): YTReverb.dylib, reverb + pitch for YouTube (4th separate dylib)
+The user asked for the Instagram reverb tweak (`C:\devroot\ig\instreverblib\InstagramReverb.m` + `InstagramReverbUI.m`) on YouTube, reusing what's possible.
+- **New folder `YTReverb/`:** `YTReverb.h`, `YTReverb.m` (engine), `YTReverbUI.m` (floating 🎛️ button + panel). Apple frameworks only, no Substrate, no fishhook.
+- **Reused from instreverblib:**
+  - the DSP verbatim (reverb, pitch shifter, per-stream instances)
+  - the AudioQueue tap and the AVPlayerItem MTAudioProcessingTap
+  - the AudioUnit render-callback wrapper, which now actually processes float audio (the Instagram one only forwarded)
+  - the GOT patcher, limited to images inside the app bundle
+  - the panel UI: enable switch, Pitch/Reverb/Room sliders with +/- buttons, Reset
+- **Dropped (Instagram-only):** FNF wrapper, Wi-Fi spoofer, 1440p/perf pills, volume bar, cache cleaner, crash logger.
+- **New for YouTube:** an `AVSampleBufferAudioRenderer` path (hooks `enqueueSampleBuffer:`, `flush` and `flushFromSourceTime:completionHandler:`).
+  - Each buffer is decoded to float PCM with AudioConverter (AAC, Opus or PCM), processed, and enqueued instead of the original, with the same timestamp and attachments.
+  - If something fails for a format, that format passes through untouched.
+- **Also new:** settings persist in NSUserDefaults (`YTReverb.*`), and the button position is remembered.
+- **The panel shows a live status:** buffers per path (player renderer, AVPlayer, AudioQueue, AudioUnit, AVAudioEngine starts), the audio format, and why anything was left untouched.
+- **Unverified.** Which path YouTube really uses (the renderer path is my best inference, not confirmed). It has never been compiled (there's no compiler on Windows). There may be small A/V offset if the decoder adds latency.
+- **CI:** new independent job `ytreverb` (macOS) produces the artifact `YTReverb`. `release` now needs it too.
+- **Push:** same §14 steps; `git status` should show `A YTReverb/*` and `M .github/workflows/build-dylibs.yml`, `M tools/build-dylib.sh`. Commit message: "YTReverb: reverb + pitch for YouTube".

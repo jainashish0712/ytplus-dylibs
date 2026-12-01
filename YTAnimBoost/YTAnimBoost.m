@@ -1,6 +1,7 @@
-// YTAnimBoost: faster animations (like Android's animation scale) + 120Hz animation hints.
-// Only touches Apple classes, so it does not depend on YouTube class names.
+// YTAnimBoost: faster animations (like Android's animation scale) + 120Hz animation hints + faster touch response.
+// This file only touches Apple classes, so it does not depend on YouTube class names (ad blocking is in YTNoAds.m).
 #import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -14,6 +15,9 @@
 
 static float gMaxFPS = 0; // set on main thread when the first window appears; 0 = unknown yet
 static void (*orig_addAnimation)(CALayer *, SEL, CAAnimation *, NSString *);
+// YES when this dylib owns speed + refresh rate. Decided one run-loop turn after launch: if AnimBoost.dylib (the
+// any-app tweak) is loaded it has set ANIMBOOST_CORE in its constructor and owns them, so nothing is applied twice.
+static BOOL gIsCore;
 
 // Hooks a method on exactly `cls`: adds an override if only a superclass implements it, so the
 // superclass (and its other subclasses) are left alone. *orig is set before the hook goes live.
@@ -45,12 +49,69 @@ static unsigned gDoubleTapsShortened;
 static void (*orig_setTapsRequired)(UITapGestureRecognizer *, SEL, NSUInteger);
 static void hook_setTapsRequired(UITapGestureRecognizer *self, SEL _cmd, NSUInteger taps) {
     orig_setTapsRequired(self, _cmd, taps);
-    if (taps >= 2 && [self respondsToSelector:NSSelectorFromString(@"maximumIntervalBetweenSuccessiveTaps")]
-                  && [self respondsToSelector:NSSelectorFromString(@"setMaximumIntervalBetweenSuccessiveTaps:")]) {
+    if (taps < 2 || ![self respondsToSelector:NSSelectorFromString(@"maximumIntervalBetweenSuccessiveTaps")]
+                 || ![self respondsToSelector:NSSelectorFromString(@"setMaximumIntervalBetweenSuccessiveTaps:")]) return;
+    @try {
         double current = [[self valueForKey:@"maximumIntervalBetweenSuccessiveTaps"] doubleValue];
         if (current > DOUBLE_TAP_WINDOW) {
             [self setValue:@(DOUBLE_TAP_WINDOW) forKey:@"maximumIntervalBetweenSuccessiveTaps"];
             gDoubleTapsShortened++;
+        }
+    } @catch (NSException *e) {
+        // private property changed type/behaviour on this iOS: keep the system window (fix 3 still covers the miniplayer)
+    }
+}
+
+// 3) Miniplayer: tapping it to expand waits until the player's double-tap (seek) recognizer gives up. When a touch
+//    starts in the miniplayer, every double-tap recognizer on that touch is failed at once, so the single tap fires
+//    on finger-up. "In the miniplayer" = the recognizer's view is drawn narrower than 60% of the window, or (fallback,
+//    for a recognizer on a full-width container) the touched view sits inside a view whose class name contains
+//    "Player" that is drawn 80pt..60% of the window wide. A full-width player is never that small, so it keeps
+//    double-tap-to-seek. "Double-tap" = numberOfTapsRequired >= 2, or a custom recognizer whose class name contains
+//    "DoubleTap" and that another recognizer waits for. Pan/drag and long-press are never touched (miniplayer drags).
+static NSHashTable<UIGestureRecognizer *> *gWaitedOn; // recognizers others must wait for (main thread only)
+static unsigned gMiniDoubleTapsFailed;
+static void (*orig_requireToFail)(UIGestureRecognizer *, SEL, UIGestureRecognizer *);
+static void hook_requireToFail(UIGestureRecognizer *self, SEL _cmd, UIGestureRecognizer *other) {
+    if (other && NSThread.isMainThread) [gWaitedOn addObject:other];
+    orig_requireToFail(self, _cmd, other);
+}
+static BOOL isDoubleTapRecognizer(UIGestureRecognizer *gr) {
+    if ([gr respondsToSelector:@selector(numberOfTapsRequired)] && ((UITapGestureRecognizer *)gr).numberOfTapsRequired >= 2)
+        return YES;
+    return [gWaitedOn containsObject:gr]
+        && [NSStringFromClass(gr.class) rangeOfString:@"DoubleTap" options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+static CGFloat drawnWidth(UIView *view) { return [view convertRect:view.bounds toView:nil].size.width; }
+static BOOL insideSmallPlayer(UIView *view, UIWindow *window) {
+    for (int depth = 0; view && view != window && depth < 25; depth++, view = view.superview) {
+        if ([NSStringFromClass(view.class) rangeOfString:@"Player"].location == NSNotFound) continue;
+        CGFloat width = drawnWidth(view);
+        if (width >= 80 && width < window.bounds.size.width * 0.6) return YES;
+    }
+    return NO;
+}
+static void (*orig_sendEventFast)(UIApplication *, SEL, UIEvent *);
+static void hook_sendEventFast(UIApplication *self, SEL _cmd, UIEvent *event) {
+    orig_sendEventFast(self, _cmd, event); // recognizers have received touchesBegan now
+    if (event.type != UIEventTypeTouches || event.allTouches.count != 1) return;
+    UITouch *touch = event.allTouches.anyObject;
+    UIWindow *window = touch.window;
+    if (touch.phase != UITouchPhaseBegan || !window) return;
+    int smallPlayer = -1; // computed once per touch, only if a double-tap recognizer is found
+    for (UIGestureRecognizer *gr in touch.gestureRecognizers) {
+        if (gr.state != UIGestureRecognizerStatePossible || !gr.view.window || !isDoubleTapRecognizer(gr)) continue;
+        BOOL small = drawnWidth(gr.view) < window.bounds.size.width * 0.6;
+        if (!small) {
+            if (smallPlayer < 0) smallPlayer = insideSmallPlayer(touch.view, window);
+            small = smallPlayer;
+        }
+        if (!small) continue;
+        @try {
+            gr.state = UIGestureRecognizerStateFailed;
+            gMiniDoubleTapsFailed++;
+        } @catch (NSException *e) {
+            // UIKit refused the state change: fall back to the (shortened) system double-tap wait
         }
     }
 }
@@ -60,6 +121,7 @@ static void hook_setTapsRequired(UITapGestureRecognizer *self, SEL _cmd, NSUInte
 // so it can be checked from screenshots without a Mac console.
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
+NSString *YTNoAdsStatus(void); // YTNoAds.m
 static NSCountedSet *gAnimCallers, *gLinkCallers; // image (binary) name of whoever added the animation / display link
 static double gAnimDurSum, gAnimDurMax;           // guarded by @synchronized(gAnimCallers)
 static double gSelfTest = -1;                     // seconds a 1.0s probe animation really took; -1 = not run yet
@@ -265,7 +327,7 @@ static double gFPSBest;
     if (@available(iOS 15.0, *)) {
         _frames = 0;
         _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-        _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
+        _link.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120); // forced 120, same as the tweak's hint
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     } else {
         gFPSLast = @"needs iOS 15";
@@ -310,7 +372,6 @@ static void diagTick(void) {
     }
     @synchronized(gLinkCallers) { linkBy = top3(gLinkCallers); }
     @synchronized(gTapWaits) { tapWaits = top3(gTapWaits); }
-    Method m = class_getInstanceMethod([CALayer class], @selector(addAnimation:forKey:));
     NSString *host = @(_dyld_get_image_name(0) ?: "").stringByDeletingLastPathComponent; // main executable's .app
     NSString *test = gSelfTest < 0 ? @"pending" : [NSString stringWithFormat:@"%.2fs (effective %.1fx)", gSelfTest, 1.0 / gSelfTest];
     NSUserDefaults *ud = NSUserDefaults.standardUserDefaults;
@@ -335,11 +396,12 @@ static void diagTick(void) {
          "YouChooseQuality targets: %@  on=%d wifi=%ld cell=%ld\n"
          "formats offered: %@\n"
          "120Hz probe: last %@  best %.0f fps  (~120 = unlocked, ~60 = capped)\n"
-         "maxFPS %.0f  plistKey app=%@ host(%@)=%@  lowPower %d  addAnimation hook %@\n"
+         "maxFPS %.0f  plistKey app=%@ host(%@)=%@  lowPower %d  speed/120Hz owner: %@\n"
          "LAST TOUCH: down->reaction %@  up->reaction %@  up->action %@ via %@\n"
          "worst up->action: %.0fms via %@\n"
          "taps waiting for a double-tap: %@\n"
-         "touch fixes: scroll delay off, double-tap window %.2fs on %u recognizers",
+         "touch fixes: scroll delay off, double-tap window %.2fs on %u, miniplayer double-taps skipped %u\n"
+         "ads: %@",
         UIDevice.currentDevice.systemVersion, ANIM_SPEED,
         [speeds componentsJoinedByString:@", "], test,
         (unsigned long)nAnim, avg, max, animBy, linkBy,
@@ -353,10 +415,10 @@ static void diagTick(void) {
         gMaxFPS, [NSBundle.mainBundle objectForInfoDictionaryKey:@"CADisableMinimumFrameDurationOnPhone"] ?: @"missing",
         host.lastPathComponent, [NSBundle bundleWithPath:host].infoDictionary[@"CADisableMinimumFrameDurationOnPhone"] ?: @"missing",
         NSProcessInfo.processInfo.lowPowerModeEnabled,
-        method_getImplementation(m) == (IMP)orig_addAnimation ? @"OFF" : @"on",
+        @(getenv("ANIMBOOST_CORE") ?: "undecided"),
         msBetween(gDownAt, gReactDown), msBetween(gUpAt, gReactUp), msBetween(gUpAt, gActionAt), gActionBy,
         gWorstAction * 1000, gWorstBy, tapWaits,
-        DOUBLE_TAP_WINDOW, gDoubleTapsShortened];
+        DOUBLE_TAP_WINDOW, gDoubleTapsShortened, gMiniDoubleTapsFailed, YTNoAdsStatus()];
     CGFloat width = key.bounds.size.width - 16;
     CGFloat height = [gPanel sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height;
     // Bottom, above the tab bar, away from the top bar (search, cast).
@@ -396,11 +458,16 @@ static void hook_addAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, NSStri
 #endif
     if (@available(iOS 15.0, *)) {
         float max = gMaxFPS;
-        if (anim && max > 60 && CAFrameRateRangeIsEqualToRange(anim.preferredFrameRateRange, CAFrameRateRangeDefault)) {
+        if (gIsCore && anim && max > 60 && CAFrameRateRangeIsEqualToRange(anim.preferredFrameRateRange, CAFrameRateRangeDefault)) {
             // Copy: animations taken from -animationForKey: are read-only and throw on mutation.
             // Core Animation copies the animation on add anyway, so identity is never preserved.
-            anim = [anim copy];
-            anim.preferredFrameRateRange = CAFrameRateRangeMake(80, max, max);
+            @try {
+                CAAnimation *fast = [anim copy];
+                fast.preferredFrameRateRange = CAFrameRateRangeMake(max, max, max); // forced 120Hz, no adaptive range
+                anim = fast;
+            } @catch (NSException *e) {
+                // unusual animation subclass refused the copy/hint: add it unchanged (default frame rate)
+            }
         }
     }
     orig_addAnimation(self, _cmd, anim, key);
@@ -417,6 +484,9 @@ __attribute__((constructor)) static void YTAnimBoostInit(void) {
     swizzle(UIScrollView.class, @selector(setDelaysContentTouches:), (IMP)hook_setDelaysContentTouches, (IMP *)&orig_setDelaysContentTouches);
     swizzle(UIScrollView.class, @selector(didMoveToWindow), (IMP)hook_scrollMoveToWindow, (IMP *)&orig_scrollMoveToWindow);
     swizzle(UITapGestureRecognizer.class, @selector(setNumberOfTapsRequired:), (IMP)hook_setTapsRequired, (IMP *)&orig_setTapsRequired);
+    gWaitedOn = [NSHashTable weakObjectsHashTable];
+    swizzle(UIGestureRecognizer.class, @selector(requireGestureRecognizerToFail:), (IMP)hook_requireToFail, (IMP *)&orig_requireToFail);
+    swizzle(UIApplication.class, @selector(sendEvent:), (IMP)hook_sendEventFast, (IMP *)&orig_sendEventFast);
 #if YTAB_DIAG
     diagInit();
 #endif
@@ -424,7 +494,7 @@ __attribute__((constructor)) static void YTAnimBoostInit(void) {
     // this also scales delays and keeps spring physics intact (shortened springs snap).
     [[NSNotificationCenter defaultCenter] addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         UIWindow *window = note.object;
-        window.layer.speed = ANIM_SPEED;
+        if (gIsCore) window.layer.speed = ANIM_SPEED;
 #if YTAB_DIAG
         diagWindow(window);
 #endif
@@ -439,4 +509,15 @@ __attribute__((constructor)) static void YTAnimBoostInit(void) {
     Method m = class_getInstanceMethod([CALayer class], @selector(addAnimation:forKey:));
     orig_addAnimation = (void (*)(CALayer *, SEL, CAAnimation *, NSString *))method_getImplementation(m); // assign before swapping so no caller sees NULL
     method_setImplementation(m, (IMP)hook_addAnimation);
+
+    // Own speed + refresh rate only if AnimBoost.dylib didn't claim them (its constructor runs before this block in
+    // any load order). Windows that appeared before this decision get the speed here.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (getenv("ANIMBOOST_CORE")) return;
+        setenv("ANIMBOOST_CORE", "YTAnimBoost", 1);
+        gIsCore = YES;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
+            if ([scene isKindOfClass:UIWindowScene.class])
+                for (UIWindow *window in ((UIWindowScene *)scene).windows) window.layer.speed = ANIM_SPEED;
+    });
 }

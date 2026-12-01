@@ -1,0 +1,623 @@
+// YTReverbUI.m - floating 🎛️ button + Reverb & Pitch panel for YTReverb.
+// Reused from instreverblib/InstagramReverbUI.m: pass-through overlay window, draggable button, the panel with
+// enable switch and Pitch / Reverb / Room sliders with +/- steppers, Reset. Dropped (Instagram-only): volume bar,
+// cache cleaner, 1440p / perf pills, image toggle. New: live status lines (which audio path YouTube uses),
+// status bar + rotation follow YouTube, button position is remembered, panel and button stay on screen after rotation.
+#import <UIKit/UIKit.h>
+#import "YTReverb.h"
+
+#define ACCENT_COLOR [UIColor colorWithRed:(29.0f / 255.0f) green:(185.0f / 255.0f) blue:(84.0f / 255.0f) alpha:1.0f]
+static NSString *const kButtonCenterKey = @"YTReverb.ButtonCenter";
+
+static UIImage *CreateCompactThumb(CGFloat diameter) {
+    CGFloat canvasSize = diameter + 4.0f;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(canvasSize, canvasSize), NO, 0.0f);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGContextSetShadowWithColor(ctx, CGSizeMake(0, 1.0f), 1.5f, [UIColor colorWithWhite:0 alpha:0.30f].CGColor);
+    CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+    CGContextFillEllipseInRect(ctx, CGRectMake(2.0f, 2.0f, diameter, diameter));
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+static UIButton *CreateTinyStepButton(NSString *title) {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor colorWithWhite:0.95f alpha:1.0f] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:11.0f weight:UIFontWeightBold];
+    btn.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.12f];
+    btn.layer.cornerRadius = 3.5f;
+    btn.layer.masksToBounds = YES;
+    return btn;
+}
+
+static CGPoint ClampCenter(CGPoint center, CGSize size, CGRect bounds, UIEdgeInsets margin) {
+    CGFloat minX = size.width / 2.0f + margin.left, maxX = bounds.size.width - size.width / 2.0f - margin.right;
+    CGFloat minY = size.height / 2.0f + margin.top, maxY = bounds.size.height - size.height / 2.0f - margin.bottom;
+    return CGPointMake(MAX(minX, MIN(maxX, center.x)), MAX(minY, MIN(maxY, center.y)));
+}
+
+// ============================================================================
+// Pass-through overlay window (never key; status bar and rotation follow YouTube's own top screen)
+// ============================================================================
+@interface YTRevOverlayWindow : UIWindow
+@end
+
+@implementation YTRevOverlayWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hitView = [super hitTest:point withEvent:event];
+    if (!hitView || hitView == self || hitView == self.rootViewController.view) return nil;  // touch goes to YouTube
+    return hitView;
+}
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+@end
+
+static UIViewController *AppTopViewController(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+            if (!w.isKeyWindow || [w isKindOfClass:YTRevOverlayWindow.class]) continue;
+            UIViewController *vc = w.rootViewController;
+            for (int i = 0; i < 16 && vc.presentedViewController && !vc.presentedViewController.isBeingDismissed; i++)
+                vc = vc.presentedViewController;
+            return vc;
+        }
+    }
+    return nil;
+}
+
+@interface YTRevOverlayViewController : UIViewController
+@end
+
+@implementation YTRevOverlayViewController
+- (BOOL)shouldAutorotate {
+    UIViewController *vc = AppTopViewController();
+    return vc ? vc.shouldAutorotate : YES;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    UIViewController *vc = AppTopViewController();
+    return vc ? vc.supportedInterfaceOrientations : UIInterfaceOrientationMaskAll;
+}
+- (BOOL)prefersStatusBarHidden {
+    UIViewController *vc = AppTopViewController();
+    for (int i = 0; i < 16 && vc.childViewControllerForStatusBarHidden; i++) vc = vc.childViewControllerForStatusBarHidden;
+    return vc.prefersStatusBarHidden;
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    UIViewController *vc = AppTopViewController();
+    for (int i = 0; i < 16 && vc.childViewControllerForStatusBarStyle; i++) vc = vc.childViewControllerForStatusBarStyle;
+    return vc ? vc.preferredStatusBarStyle : UIStatusBarStyleDefault;
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    for (UIView *v in self.view.subviews)  // keep the button and panel on screen after rotation
+        v.center = ClampCenter(v.center, v.bounds.size, self.view.bounds, UIEdgeInsetsMake(40, 6, 25, 6));
+}
+@end
+
+// ============================================================================
+// Floating draggable button
+// ============================================================================
+@interface YTRevFloatingButton : UIView
+@property (nonatomic, strong) UILabel *label;
+@property (nonatomic, strong) UIVisualEffectView *blurView;
+@property (nonatomic, copy) void (^tapHandler)(void);
+- (void)refreshAppearance;
+@end
+
+@implementation YTRevFloatingButton
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.layer.cornerRadius = frame.size.width / 2.0f;
+        self.layer.masksToBounds = YES;
+        self.layer.borderWidth = 1.5f;
+        self.accessibilityLabel = @"Reverb and pitch";
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+        _blurView.frame = self.bounds;
+        _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _blurView.userInteractionEnabled = NO;
+        [self addSubview:_blurView];
+
+        _label = [[UILabel alloc] initWithFrame:self.bounds];
+        _label.text = @"🎛️";
+        _label.font = [UIFont systemFontOfSize:22.0f];
+        _label.textAlignment = NSTextAlignmentCenter;
+        _label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _label.userInteractionEnabled = NO;
+        [self addSubview:_label];
+
+        [self addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)]];
+        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTap:)]];
+        [self refreshAppearance];
+    }
+    return self;
+}
+
+- (void)refreshAppearance {  // green ring = processing on, grey = off
+    self.layer.borderColor = (YTReverb_IsEnabled() ? ACCENT_COLOR : [UIColor colorWithWhite:0.6f alpha:1.0f]).CGColor;
+    self.accessibilityValue = YTReverb_IsEnabled() ? @"On" : @"Off";
+}
+
+- (void)handleTap:(UITapGestureRecognizer *)tap {
+    if (self.tapHandler) self.tapHandler();
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIView *superview = self.superview;
+    if (!superview) return;
+    CGPoint t = [pan translationInView:superview];
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        self.center = ClampCenter(CGPointMake(self.center.x + t.x, self.center.y + t.y), self.bounds.size, superview.bounds,
+                                  UIEdgeInsetsMake(40, 8, 40, 8));
+        [pan setTranslation:CGPointZero inView:superview];
+    } else if (pan.state == UIGestureRecognizerStateEnded) {
+        [NSUserDefaults.standardUserDefaults setObject:NSStringFromCGPoint(self.center) forKey:kButtonCenterKey];
+    }
+}
+
+@end
+
+// ============================================================================
+// Reverb & Pitch panel
+// ============================================================================
+@interface YTRevHUDView : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) UIVisualEffectView *blurView;
+@property (nonatomic, strong) UIView *contentContainer;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIButton *closeBtn;
+@property (nonatomic, strong) UISwitch *enableSwitch;
+@property (nonatomic, strong) UIView *separator;
+
+@property (nonatomic, strong) UILabel *pitchTitleLabel;
+@property (nonatomic, strong) UIButton *pitchMinusBtn;
+@property (nonatomic, strong) UIButton *pitchPlusBtn;
+@property (nonatomic, strong) UILabel *pitchValLabel;
+@property (nonatomic, strong) UISlider *pitchSlider;
+
+@property (nonatomic, strong) UILabel *mixTitleLabel;
+@property (nonatomic, strong) UIButton *mixMinusBtn;
+@property (nonatomic, strong) UIButton *mixPlusBtn;
+@property (nonatomic, strong) UILabel *mixValLabel;
+@property (nonatomic, strong) UISlider *mixSlider;
+
+@property (nonatomic, strong) UILabel *roomTitleLabel;
+@property (nonatomic, strong) UIButton *roomMinusBtn;
+@property (nonatomic, strong) UIButton *roomPlusBtn;
+@property (nonatomic, strong) UILabel *roomValLabel;
+@property (nonatomic, strong) UISlider *roomSlider;
+
+@property (nonatomic, strong) UIButton *resetBtn;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) NSTimer *statusTimer;
+@property (nonatomic, copy) void (^closeHandler)(void);
+@property (nonatomic, copy) void (^enabledChanged)(void);
+
+- (void)refreshValues;
+- (void)startStatusUpdates;
+- (void)stopStatusUpdates;
+@end
+
+@implementation YTRevHUDView
+
+- (UILabel *)rowLabel:(NSString *)text {
+    UILabel *l = [[UILabel alloc] init];
+    l.text = text;
+    l.font = [UIFont systemFontOfSize:9.0f weight:UIFontWeightMedium];
+    l.textColor = [UIColor whiteColor];
+    [_contentContainer addSubview:l];
+    return l;
+}
+
+- (UILabel *)valueLabel {
+    UILabel *l = [[UILabel alloc] init];
+    l.textAlignment = NSTextAlignmentRight;
+    l.font = [UIFont systemFontOfSize:8.5f weight:UIFontWeightRegular];
+    l.textColor = [UIColor colorWithWhite:0.85f alpha:1.0f];
+    l.adjustsFontSizeToFitWidth = YES;
+    l.minimumScaleFactor = 0.75f;
+    [_contentContainer addSubview:l];
+    return l;
+}
+
+- (UIButton *)stepButton:(NSString *)title action:(SEL)action label:(NSString *)axLabel {
+    UIButton *b = CreateTinyStepButton(title);
+    b.accessibilityLabel = axLabel;
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [_contentContainer addSubview:b];
+    return b;
+}
+
+- (UISlider *)sliderFrom:(float)min to:(float)max action:(SEL)action thumb:(UIImage *)thumb label:(NSString *)axLabel {
+    UISlider *s = [[UISlider alloc] init];
+    s.minimumValue = min;
+    s.maximumValue = max;
+    s.minimumTrackTintColor = ACCENT_COLOR;
+    s.accessibilityLabel = axLabel;
+    [s setThumbImage:thumb forState:UIControlStateNormal];
+    [s setThumbImage:thumb forState:UIControlStateHighlighted];
+    [s addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [_contentContainer addSubview:s];
+    return s;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.layer.cornerRadius = 12.0f;
+        self.layer.masksToBounds = YES;
+        self.layer.borderWidth = 0.5f;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.18f].CGColor;
+        self.backgroundColor = [UIColor colorWithWhite:0.08f alpha:0.62f];
+
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+        _blurView.frame = self.bounds;
+        _blurView.alpha = 0.50f;
+        _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _blurView.userInteractionEnabled = NO;
+        [self addSubview:_blurView];
+
+        _contentContainer = [[UIView alloc] initWithFrame:self.bounds];
+        _contentContainer.backgroundColor = [UIColor clearColor];
+        _contentContainer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self addSubview:_contentContainer];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.text = @"Reverb & Pitch";
+        _titleLabel.font = [UIFont boldSystemFontOfSize:10.5f];
+        _titleLabel.textColor = [UIColor whiteColor];
+        _titleLabel.adjustsFontSizeToFitWidth = YES;
+        _titleLabel.minimumScaleFactor = 0.8f;
+        [_contentContainer addSubview:_titleLabel];
+
+        _closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+        _closeBtn.accessibilityLabel = @"Close";
+        _closeBtn.titleLabel.font = [UIFont systemFontOfSize:13.0f weight:UIFontWeightMedium];
+        [_closeBtn setTitleColor:[UIColor colorWithWhite:0.75f alpha:1.0f] forState:UIControlStateNormal];
+        [_closeBtn addTarget:self action:@selector(closeTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_contentContainer addSubview:_closeBtn];
+
+        _enableSwitch = [[UISwitch alloc] init];
+        _enableSwitch.onTintColor = ACCENT_COLOR;
+        _enableSwitch.accessibilityLabel = @"Reverb and pitch on";
+        _enableSwitch.transform = CGAffineTransformMakeScale(0.55f, 0.55f);
+        [_enableSwitch addTarget:self action:@selector(enableToggled:) forControlEvents:UIControlEventValueChanged];
+        [_contentContainer addSubview:_enableSwitch];
+
+        _separator = [[UIView alloc] init];
+        _separator.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.12f];
+        [_contentContainer addSubview:_separator];
+
+        UIImage *thumb = CreateCompactThumb(10.0f);
+
+        // Pitch: -4.0 ... +4.0 semitones in 0.2 steps
+        _pitchTitleLabel = [self rowLabel:@"Pitch"];
+        _pitchMinusBtn = [self stepButton:@"-" action:@selector(pitchMinusTapped) label:@"Pitch down"];
+        _pitchPlusBtn = [self stepButton:@"+" action:@selector(pitchPlusTapped) label:@"Pitch up"];
+        _pitchValLabel = [self valueLabel];
+        _pitchSlider = [self sliderFrom:-4.0f to:4.0f action:@selector(pitchChanged:) thumb:thumb label:@"Pitch"];
+
+        // Reverb mix: 0 ... 100% wet in 8% steps (dry = 100% - wet)
+        _mixTitleLabel = [self rowLabel:@"Reverb"];
+        _mixMinusBtn = [self stepButton:@"-" action:@selector(mixMinusTapped) label:@"Less reverb"];
+        _mixPlusBtn = [self stepButton:@"+" action:@selector(mixPlusTapped) label:@"More reverb"];
+        _mixValLabel = [self valueLabel];
+        _mixSlider = [self sliderFrom:0.0f to:1.0f action:@selector(mixChanged:) thumb:thumb label:@"Reverb mix"];
+
+        // Room size: 0.10 ... 0.98 in 0.08 steps
+        _roomTitleLabel = [self rowLabel:@"Room"];
+        _roomMinusBtn = [self stepButton:@"-" action:@selector(roomMinusTapped) label:@"Smaller room"];
+        _roomPlusBtn = [self stepButton:@"+" action:@selector(roomPlusTapped) label:@"Bigger room"];
+        _roomValLabel = [self valueLabel];
+        _roomSlider = [self sliderFrom:0.1f to:0.98f action:@selector(roomChanged:) thumb:thumb label:@"Room size"];
+
+        _resetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_resetBtn setTitle:@"Reset" forState:UIControlStateNormal];
+        [_resetBtn setTitleColor:[UIColor colorWithWhite:0.75f alpha:1.0f] forState:UIControlStateNormal];
+        _resetBtn.titleLabel.font = [UIFont systemFontOfSize:8.5f weight:UIFontWeightMedium];
+        _resetBtn.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.07f];
+        _resetBtn.layer.cornerRadius = 4.5f;
+        [_resetBtn addTarget:self action:@selector(resetTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_contentContainer addSubview:_resetBtn];
+
+        _statusLabel = [[UILabel alloc] init];
+        _statusLabel.numberOfLines = 0;
+        _statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:7.0f weight:UIFontWeightRegular];
+        _statusLabel.textColor = [UIColor colorWithWhite:0.80f alpha:1.0f];
+        _statusLabel.adjustsFontSizeToFitWidth = YES;
+        _statusLabel.minimumScaleFactor = 0.7f;
+        [_contentContainer addSubview:_statusLabel];
+
+        UIPanGestureRecognizer *hudPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+        hudPan.delegate = self;
+        [self addGestureRecognizer:hudPan];
+
+        [self refreshValues];
+    }
+    return self;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    return !([touch.view isKindOfClass:UIControl.class] || [touch.view.superview isKindOfClass:UIControl.class]);
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIView *superview = self.superview;
+    if (!superview) return;
+    CGPoint t = [pan translationInView:superview];
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        self.center = ClampCenter(CGPointMake(self.center.x + t.x, self.center.y + t.y), self.bounds.size, superview.bounds,
+                                  UIEdgeInsetsMake(35, 6, 25, 6));
+        [pan setTranslation:CGPointZero inView:superview];
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _blurView.frame = self.bounds;
+    _contentContainer.frame = self.bounds;
+
+    CGFloat pad = 8.0f;
+    CGFloat w = self.bounds.size.width - pad * 2.0f;
+    CGFloat hudWidth = self.bounds.size.width;
+    CGFloat y = 7.0f, headerH = 20.0f, centerX = hudWidth / 2.0f;
+
+    _closeBtn.frame = CGRectMake(centerX - 10.0f, y, 20.0f, headerH);
+    _titleLabel.frame = CGRectMake(pad, y, (centerX - 12.0f) - pad, headerH);
+    _enableSwitch.center = CGPointMake(hudWidth - pad - 18.0f, y + headerH / 2.0f);
+    y += headerH + 3.0f;
+    _separator.frame = CGRectMake(pad, y, w, 0.5f);
+    y += 4.5f;
+
+    CGFloat rowH = 14.0f, sliderH = 14.0f, rowSpacing = 2.0f, blockGap = 4.0f;
+    CGFloat labelW = 32.0f, btnW = 14.0f, btnH = 13.0f, btnGap = 2.5f;
+    CGFloat minusX = pad + labelW + 1.0f, plusX = minusX + btnW + btnGap, valX = plusX + btnW + 3.0f;
+    CGFloat valW = (pad + w) - valX;
+
+    NSArray<NSArray<UIView *> *> *rows = @[
+        @[_pitchTitleLabel, _pitchMinusBtn, _pitchPlusBtn, _pitchValLabel, _pitchSlider],
+        @[_mixTitleLabel, _mixMinusBtn, _mixPlusBtn, _mixValLabel, _mixSlider],
+        @[_roomTitleLabel, _roomMinusBtn, _roomPlusBtn, _roomValLabel, _roomSlider],
+    ];
+    for (NSArray<UIView *> *r in rows) {
+        r[0].frame = CGRectMake(pad, y, labelW, rowH);
+        r[1].frame = CGRectMake(minusX, y + 0.5f, btnW, btnH);
+        r[2].frame = CGRectMake(plusX, y + 0.5f, btnW, btnH);
+        r[3].frame = CGRectMake(valX, y, valW, rowH);
+        y += rowH + rowSpacing;
+        r[4].frame = CGRectMake(pad, y, w, sliderH);
+        y += sliderH + blockGap;
+    }
+    y += 1.0f;
+    _resetBtn.frame = CGRectMake(pad, y, w, 20.0f);
+    y += 20.0f + 4.0f;
+    _statusLabel.frame = CGRectMake(pad, y, w, self.bounds.size.height - y - 5.0f);
+}
+
+- (void)showPitch:(float)p {
+    self.pitchSlider.value = p;
+    self.pitchValLabel.text = fabsf(p) < 0.01f ? @"0.0 st" : [NSString stringWithFormat:@"%+0.1f st", p];
+}
+
+- (void)showWet:(float)wet {
+    self.mixSlider.value = wet;
+    self.mixValLabel.text = [NSString stringWithFormat:@"Dry %.0f%% / Wet %.0f%%", (1.0f - wet) * 100.0f, wet * 100.0f];
+}
+
+- (void)showRoom:(float)room {
+    self.roomSlider.value = room;
+    self.roomValLabel.text = [NSString stringWithFormat:@"%.2f", room];
+}
+
+- (void)refreshValues {
+    self.enableSwitch.on = YTReverb_IsEnabled();
+    [self showPitch:YTReverb_GetPitch()];
+    [self showWet:YTReverb_GetWet()];
+    [self showRoom:YTReverb_GetRoomSize()];
+    self.statusLabel.text = YTReverb_StatusText();
+}
+
+- (void)startStatusUpdates {
+    [self.statusTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.statusTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        weakSelf.statusLabel.text = YTReverb_StatusText();
+    }];
+}
+
+- (void)stopStatusUpdates {
+    [self.statusTimer invalidate];
+    self.statusTimer = nil;
+}
+
+- (void)enableToggled:(UISwitch *)sender {
+    YTReverb_SetEnabled(sender.on);
+    if (self.enabledChanged) self.enabledChanged();
+}
+
+- (void)pitchStep:(float)delta {
+    float next = fmaxf(-4.0f, fminf(4.0f, roundf((YTReverb_GetPitch() + delta) / 0.2f) * 0.2f));
+    YTReverb_SetPitch(next);
+    [self showPitch:next];
+}
+- (void)pitchMinusTapped { [self pitchStep:-0.2f]; }
+- (void)pitchPlusTapped { [self pitchStep:0.2f]; }
+- (void)pitchChanged:(UISlider *)sender {
+    float v = roundf(sender.value / 0.2f) * 0.2f;
+    YTReverb_SetPitch(v);
+    [self showPitch:v];
+}
+
+- (void)mixStep:(float)delta {
+    float wet = roundf(fmaxf(0.0f, fminf(1.0f, YTReverb_GetWet() + delta)) * 100.0f) / 100.0f;
+    YTReverb_SetWetDry(wet, 1.0f - wet);
+    [self showWet:wet];
+}
+- (void)mixMinusTapped { [self mixStep:-0.08f]; }
+- (void)mixPlusTapped { [self mixStep:0.08f]; }
+- (void)mixChanged:(UISlider *)sender {
+    YTReverb_SetWetDry(sender.value, 1.0f - sender.value);
+    [self showWet:sender.value];
+}
+
+- (void)roomStep:(float)delta {
+    float room = roundf(fmaxf(0.10f, fminf(0.98f, YTReverb_GetRoomSize() + delta)) * 100.0f) / 100.0f;
+    YTReverb_SetRoomSize(room);
+    [self showRoom:room];
+}
+- (void)roomMinusTapped { [self roomStep:-0.08f]; }
+- (void)roomPlusTapped { [self roomStep:0.08f]; }
+- (void)roomChanged:(UISlider *)sender {
+    YTReverb_SetRoomSize(sender.value);
+    [self showRoom:sender.value];
+}
+
+- (void)resetTapped {
+    YTReverb_ResetDefaults();
+    [self refreshValues];
+    if (self.enabledChanged) self.enabledChanged();
+}
+
+- (void)closeTapped {
+    if (self.closeHandler) self.closeHandler();
+}
+
+@end
+
+// ============================================================================
+// Manager
+// ============================================================================
+@interface YTRevHUDManager : NSObject
+@property (nonatomic, strong) YTRevOverlayWindow *overlayWindow;
+@property (nonatomic, strong) YTRevFloatingButton *floatingButton;
+@property (nonatomic, strong) YTRevHUDView *hudView;
+@property (nonatomic, assign) BOOL isHUDVisible;
++ (instancetype)sharedManager;
+- (void)startOverlay;
+@end
+
+@implementation YTRevHUDManager
+
++ (instancetype)sharedManager {
+    static YTRevHUDManager *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        shared = [[YTRevHUDManager alloc] init];
+    });
+    return shared;
+}
+
+- (UIWindowScene *)findActiveWindowScene {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
+        if (scene.activationState == UISceneActivationStateForegroundActive && [scene isKindOfClass:UIWindowScene.class])
+            return (UIWindowScene *)scene;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
+        if ([scene isKindOfClass:UIWindowScene.class]) return (UIWindowScene *)scene;
+    return nil;
+}
+
+- (void)startOverlay {
+    UIWindowScene *scene = [self findActiveWindowScene];
+    if (!scene) return;  // no scene yet: try again on the next activation
+    if (!self.overlayWindow) {
+        self.overlayWindow = [[YTRevOverlayWindow alloc] initWithWindowScene:scene];
+        self.overlayWindow.windowLevel = UIWindowLevelNormal + 1000.0f;  // above the player and sheets
+        self.overlayWindow.backgroundColor = [UIColor clearColor];
+        self.overlayWindow.rootViewController = [[YTRevOverlayViewController alloc] init];
+    } else if (self.overlayWindow.windowScene != scene) {
+        self.overlayWindow.windowScene = scene;
+    }
+    self.overlayWindow.hidden = NO;
+
+    UIView *container = self.overlayWindow.rootViewController.view;
+    if (!container) return;
+
+    if (!self.floatingButton) {
+        CGFloat size = 44.0f;
+        self.floatingButton = [[YTRevFloatingButton alloc] initWithFrame:CGRectMake(0, 0, size, size)];
+        NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:kButtonCenterKey];
+        // Default: right edge, a bit below the middle (clear of the tab bar and the miniplayer)
+        CGPoint center = saved ? CGPointFromString(saved)
+                               : CGPointMake(container.bounds.size.width - size / 2.0f - 12.0f, container.bounds.size.height * 0.58f);
+        self.floatingButton.center = ClampCenter(center, self.floatingButton.bounds.size, container.bounds, UIEdgeInsetsMake(40, 8, 40, 8));
+        __weak typeof(self) weakSelf = self;
+        self.floatingButton.tapHandler = ^{
+            [weakSelf toggleHUD];
+        };
+    }
+    if (self.floatingButton.superview != container) [container addSubview:self.floatingButton];
+    [container bringSubviewToFront:self.floatingButton];
+}
+
+- (void)toggleHUD {
+    if (self.isHUDVisible) [self hideHUD];
+    else [self showHUD];
+}
+
+- (void)showHUD {
+    if (self.isHUDVisible) return;
+    if (!self.overlayWindow) [self startOverlay];
+    UIView *container = self.overlayWindow.rootViewController.view;
+    if (!container) return;
+
+    CGRect b = container.bounds;
+    CGFloat hudW = 190.0f, hudH = 250.0f;
+    CGRect frame = CGRectMake(b.size.width - hudW - 10.0f, b.size.height - hudH - 100.0f, hudW, hudH);
+    if (!self.hudView) {
+        self.hudView = [[YTRevHUDView alloc] initWithFrame:frame];
+        __weak typeof(self) weakSelf = self;
+        self.hudView.closeHandler = ^{
+            [weakSelf hideHUD];
+        };
+        self.hudView.enabledChanged = ^{
+            [weakSelf.floatingButton refreshAppearance];
+        };
+    } else {
+        self.hudView.frame = frame;
+        [self.hudView refreshValues];
+    }
+    self.hudView.center = ClampCenter(self.hudView.center, frame.size, b, UIEdgeInsetsMake(35, 6, 25, 6));
+    [container addSubview:self.hudView];
+    [container bringSubviewToFront:self.hudView];
+    [self.hudView startStatusUpdates];
+
+    self.hudView.alpha = 0.0f;
+    self.hudView.transform = CGAffineTransformMakeScale(0.85f, 0.85f);
+    self.isHUDVisible = YES;
+    [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.85f initialSpringVelocity:0.5f
+                        options:UIViewAnimationOptionCurveEaseOut animations:^{
+        self.hudView.alpha = 1.0f;
+        self.hudView.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)hideHUD {
+    if (!self.isHUDVisible) return;
+    self.isHUDVisible = NO;
+    [self.hudView stopStatusUpdates];
+    [UIView animateWithDuration:0.2 animations:^{
+        self.hudView.alpha = 0.0f;
+        self.hudView.transform = CGAffineTransformMakeScale(0.85f, 0.85f);
+    } completion:^(BOOL finished) {
+        if (!self.isHUDVisible) [self.hudView removeFromSuperview];  // not if it was reopened meanwhile
+    }];
+}
+
+@end
+
+__attribute__((constructor)) static void YTReverbUIInit(void) {
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+        [[YTRevHUDManager sharedManager] startOverlay];
+    }];
+}

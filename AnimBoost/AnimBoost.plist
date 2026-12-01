@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+AnimBoost settings (optional). Put this file next to AnimBoost.dylib. A choice made in the in-app HUD wins over this file.
+  Speed        0.25 - 10      animation speed multiplier (1 = off, 2 = 2x faster)
+  RefreshRate  120 or 60      forced refresh rate while something moves (no in-between)
+  ShowHUD      true / false   show the floating speed pill (3-finger long press brings it back)
+  Enabled      true / false   false = AnimBoost does nothing in that app
+  Apps         per-app overrides by bundle ID, same keys
+-->
+<plist version="1.0">
+<dict>
+	<key>Speed</key>
+	<real>2.0</real>
+	<key>RefreshRate</key>
+	<integer>120</integer>
+	<key>ShowHUD</key>
+	<true/>
+	<key>Apps</key>
+	<dict>
+		<key>com.example.some-slow-app</key>
+		<dict>
+			<key>Speed</key>
+			<real>3.0</real>
+		</dict>
+		<key>com.example.some-bank-app</key>
+		<dict>
+			<key>Enabled</key>
+			<false/>
+		</dict>
+	</dict>
+</dict>
+</plist>
