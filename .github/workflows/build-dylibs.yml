@@ -1,9 +1,14 @@
 name: Build dylibs
 
-# Produces two separate dylibs on every push to main (or on demand):
-#   YTAnimBoost.dylib - faster animations + 120Hz hints, compiled from YTAnimBoost/
-#   YTLite.dylib      - YouTube Plus, extracted from the official release .deb (+ YTLite.bundle.zip it needs)
-# Both are uploaded as artifacts and attached to a DRAFT release (drafts are visible only to the repo owner).
+# Produces separate dylibs on every push to main (or on demand), each job independent of the others:
+#   job animboost: AnimBoost.dylib        - ANY app: faster animations + forced 120Hz/60Hz + floating HUD (+ AnimBoost.plist)
+#   job youtube:   YTAnimBoost.dylib      - YouTube: faster animations, forced 120Hz, touch fixes, ad blocking (+ -diag variant)
+#                  YTLite.dylib           - YouTube Plus, extracted from the official release .deb (+ YTLite.bundle.zip it needs)
+#   job ytreverb:  YTReverb.dylib         - YouTube: reverb + pitch shift with a floating 🎛️ panel (DSP from instreverblib)
+#   job upstream:  YouTubeX.dylib         - optional: no ads (PoomSmart/YouTube-X, MIT)
+#                  YouChooseQuality.dylib - optional: default video quality + picker (PoomSmart, MIT; + its .bundle.zip)
+# Each job uploads its own artifact; the release job attaches whatever was built to a DRAFT release (owner-only).
+# Layout: AnimBoost/ (generic tweak), YTAnimBoost/ + YTReverb/ (YouTube tweaks), tools/ (shared build + LiveContainer check).
 on:
   push:
     branches: [main]
@@ -24,7 +29,54 @@ permissions:
   contents: write # create the draft release
 
 jobs:
-  build:
+  animboost:
+    name: Build AnimBoost.dylib (any app)
+    runs-on: macos-latest
+    env:
+      SPEED: ${{ inputs.speed || '2.0' }} # push runs have no inputs; this is only the default before the HUD/plist
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build AnimBoost.dylib
+        run: |
+          bash tools/build-dylib.sh "$SPEED" out/AnimBoost/AnimBoost.dylib AnimBoost/AnimBoost.m
+          cp AnimBoost/AnimBoost.plist out/AnimBoost/
+
+      - name: Check it can load in LiveContainer
+        run: python3 tools/check-dylib.py out/AnimBoost/AnimBoost.dylib
+
+      - name: Upload AnimBoost artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: AnimBoost
+          path: out/AnimBoost/
+          if-no-files-found: error
+
+  ytreverb:
+    name: Build YTReverb.dylib (YouTube reverb + pitch)
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build YTReverb.dylib
+        run: |
+          # build-dylib.sh's speed argument is unused here; -O2 keeps the per-sample DSP cheap.
+          EXTRA_CFLAGS="-O2 -framework AVFoundation -framework AudioToolbox -framework MediaToolbox -framework CoreMedia" \
+            bash tools/build-dylib.sh 1.0 out/YTReverb/YTReverb.dylib YTReverb/YTReverb.m YTReverb/YTReverbUI.m
+
+      - name: Check it can load in LiveContainer
+        run: python3 tools/check-dylib.py out/YTReverb/YTReverb.dylib
+
+      - name: Upload YTReverb artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: YTReverb
+          path: out/YTReverb/
+          if-no-files-found: error
+
+  youtube:
     name: Build YTAnimBoost.dylib + extract YTLite.dylib
     runs-on: macos-latest
     env:
@@ -36,8 +88,9 @@ jobs:
 
       - name: Build YTAnimBoost.dylib
         run: |
-          mkdir -p out/YTAnimBoost
-          bash YTAnimBoost/build.sh "$SPEED" out/YTAnimBoost/YTAnimBoost.dylib
+          bash tools/build-dylib.sh "$SPEED" out/YTAnimBoost/YTAnimBoost.dylib YTAnimBoost/YTAnimBoost.m YTAnimBoost/YTNoAds.m
+          # Same tweak + on-screen diagnostic panel. Inject this one INSTEAD of YTAnimBoost.dylib, never both.
+          EXTRA_CFLAGS=-DYTAB_DIAG=1 bash tools/build-dylib.sh "$SPEED" out/YTAnimBoost/YTAnimBoost-diag.dylib YTAnimBoost/YTAnimBoost.m YTAnimBoost/YTNoAds.m
 
       - name: Extract YTLite.dylib from the YouTube Plus .deb
         run: |
@@ -92,11 +145,14 @@ jobs:
           EOF
           ls -la out/YTLite
 
+      - name: Check both dylibs can load in LiveContainer
+        run: python3 tools/check-dylib.py out/YTAnimBoost/*.dylib out/YTLite/YTLite.dylib
+
       - name: Upload YTAnimBoost artifact
         uses: actions/upload-artifact@v7
         with:
           name: YTAnimBoost-${{ env.SPEED }}x
-          path: out/YTAnimBoost/YTAnimBoost.dylib
+          path: out/YTAnimBoost/
           if-no-files-found: error
 
       - name: Upload YTLite artifact
@@ -106,13 +162,119 @@ jobs:
           path: out/YTLite/
           if-no-files-found: error
 
-      - name: Create draft release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+  # No ads + default video quality: PoomSmart's MIT-licensed tweaks, built unmodified from pinned commits with the
+  # same Linux Theos setup as .github/actions/build-tweaks. Rootless scheme => they link @rpath/CydiaSubstrate,
+  # which LiveContainer provides (a rootful build would link /Library/Frameworks/... and fail check-dylib.py).
+  upstream:
+    name: Build YouTubeX.dylib (no ads) + YouChooseQuality.dylib (default quality)
+    runs-on: ubuntu-latest
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      YTX_SHA: 9a8e60a488325e37cf69e0611811889ab37cd3d3      # PoomSmart/YouTube-X 2026-10-23
+      YCQ_SHA: 700ed1c019346d4bf03b4441c52bbb49dc92b575      # PoomSmart/YouChooseQuality 2026-10-06
+      YTHEADER_SHA: 1e6aa2cf7c6840e3c66e0ab42844f0f4ae800795 # PoomSmart/YouTubeHeader 2026-11-22
+      PSHEADER_SHA: e550353cee1bda80884e38b31204133a7048118d # PoomSmart/PSHeader 2026-11-08
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git libtinfo6 libplist-utils
+
+      - name: Restore Theos
+        id: theos
+        uses: actions/cache/restore@v5
         with:
-          tag_name: dylibs-${{ github.run_number }}
-          name: "Dylibs #${{ github.run_number }}: YTAnimBoost ${{ env.SPEED }}x + YTLite ${{ env.YTLITE_VERSION }}"
-          draft: true
-          files: |
-            out/YTAnimBoost/YTAnimBoost.dylib
-            out/YTLite/YTLite.dylib
-            out/YTLite/YTLite.bundle.zip
+          path: theos/
+          key: theos_linux_9bc7340_test-210562a
+
+      - name: Setup Theos
+        if: steps.theos.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: theos/theos
+          ref: 9bc73406cf80b711ef4d02c15ff1dedc4478a275
+          path: theos
+          submodules: recursive
+
+      - name: Install iOS toolchain and SDK
+        if: steps.theos.outputs.cache-hit != 'true'
+        run: |
+          curl -sL https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-$(uname -m).tar.xz | tar -xJf - -C "$THEOS/toolchain/"
+          test -x "$THEOS/toolchain/linux/iphone/bin/clang"
+          git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/ sdks
+          git -C sdks sparse-checkout set --no-cone iPhoneOS16.5.sdk
+          git -C sdks checkout
+          mv sdks/*.sdk "$THEOS/sdks"
+
+      - name: Save Theos
+        if: steps.theos.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: theos/
+          key: theos_linux_9bc7340_test-210562a
+
+      - name: Fetch pinned sources
+        run: |
+          fetch() { git init -q "$2" && git -C "$2" fetch -q --depth 1 "https://github.com/PoomSmart/$1" "$3" && git -C "$2" checkout -q FETCH_HEAD; }
+          rm -rf "${THEOS:?}/include/YouTubeHeader" "${THEOS:?}/include/PSHeader"
+          fetch YouTubeHeader "$THEOS/include/YouTubeHeader" "$YTHEADER_SHA"
+          fetch PSHeader "$THEOS/include/PSHeader" "$PSHEADER_SHA"
+          fetch YouTube-X src-YouTube-X "$YTX_SHA"
+          fetch YouChooseQuality src-YouChooseQuality "$YCQ_SHA"
+
+      - name: Build
+        run: |
+          mkdir -p out/Upstream
+          for t in YouTube-X:YouTubeX YouChooseQuality:YouChooseQuality; do
+            repo=${t%%:*}; name=${t##*:}
+            make -C "src-$repo" clean package DEBUG=0 FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+            dpkg-deb -x "src-$repo"/packages/*.deb "deb-$repo"
+            dylib=$(find "deb-$repo" -type f -name "$name.dylib")
+            [ -n "$dylib" ] || { echo "::error::$name.dylib not in package"; exit 1; }
+            cp "$dylib" out/Upstream/
+          done
+          bundle=$(find deb-YouChooseQuality -type d -name YouChooseQuality.bundle)
+          [ -n "$bundle" ] || { echo "::error::YouChooseQuality.bundle not in package"; exit 1; }
+          (cd "$(dirname "$bundle")" && zip -qr "$GITHUB_WORKSPACE/out/Upstream/YouChooseQuality.bundle.zip" YouChooseQuality.bundle)
+          ls -la out/Upstream
+
+      - name: Check both dylibs can load in LiveContainer
+        run: python3 tools/check-dylib.py out/Upstream/*.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: NoAds-DefaultQuality
+          path: out/Upstream/
+          if-no-files-found: error
+
+  # Runs even if a build job failed, so a YouTube-side failure never hides AnimBoost (and vice versa).
+  release:
+    name: Create draft release
+    needs: [animboost, youtube, ytreverb, upstream]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        continue-on-error: true # no artifacts at all is handled below
+        with:
+          path: dist
+
+      - name: Create draft release (visible only to the repo owner)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mapfile -t files < <(find dist -type f 2>/dev/null | sort)
+          printf '%s\n' "${files[@]}"
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::every build job failed, nothing to release"
+            exit 1
+          fi
+          gh release create "dylibs-${{ github.run_number }}" --draft --target "${{ github.sha }}" \
+            --title "Dylibs #${{ github.run_number }}" \
+            --notes "Jobs: AnimBoost (any app) ${{ needs.animboost.result }}, YouTube (YTAnimBoost ${{ inputs.speed || '2.0' }}x + YouTube Plus ${{ inputs.ytlite_version || '6.0' }}) ${{ needs.youtube.result }}, YTReverb ${{ needs.ytreverb.result }}, optional YouTube-X + YouChooseQuality ${{ needs.upstream.result }}. Bundles go inside YouTube.app." \
+            "${files[@]}"
