@@ -1,19 +1,19 @@
 # GEMINI.md: Handover. Publish `ytplus-dylibs` and get two dylibs from GitHub Actions
 
 > **Purpose:** Gemini picks up from a Claude Code session. All code is written and partly tested.
-> Your job: turn the `YTAnimBoost-changes/` folder from `C:\devroot\ig\combined-changes.zip` into a new
+> Your job: turn the `ytplus-dylibs/` folder from `C:\devroot\ig\combined-changes-2.zip` into a new
 > **public** GitHub repo named **`ytplus-dylibs`**, push it, and confirm the Actions run produces
 > **two separate dylibs**: `YTAnimBoost.dylib` and `YTLite.dylib`.
 
 - **Repo to create:** `ytplus-dylibs`, **public**, under the logged-in `gh` account.
-- **Source:** `C:\devroot\ig\combined-changes.zip`, folder `YTAnimBoost-changes/`. It holds the entire YouTube Plus (YTLite) source tree plus the new files, and it's already laid out as the repo root.
+- **Source:** `C:\devroot\ig\combined-changes-2.zip`, folder `ytplus-dylibs/` (the zip has one folder per repo, named after the repo). It holds the entire YouTube Plus (YTLite) source tree plus the new files, and it's already laid out as the repo root.
 - **Working folder to create:** `C:\devroot\ig\ytplus-dylibs`
-- **Last updated:** 2026-11-30
+- **Last updated:** 2026-12-07
 
 ---
 
 ## 0. Must-honor constraints
-1. **Only push the contents of `YTAnimBoost-changes/`.** Don't push the rest of `combined-changes.zip`. The `highfpslib-no80-changes/` and `InstagramDash1440p/` folders are other projects.
+1. **Only push the contents of the zip's `ytplus-dylibs/` folder.** Don't push the rest of `combined-changes-2.zip`. Every other folder in it (one per repo, e.g. `taurusspottweak/`, `InstagramDash1440p/`) and its top-level `README.md` belong to other repos.
 2. **Never push paid binaries.** The folder contains none, and its `.gitignore` also blocks `*.deb`, `YTLite.dylib` and this `GEMINI.md`. Check with `git status` before committing.
 3. **Don't touch `C:\devroot\ig\YTLite`.** It's the user's clone of `dayanch96/YTLite`; leave it as it is.
 4. **Don't edit `YTAnimBoost/` or the workflow before the first CI run.** The first run is the first real compile. If it fails, fix only the reported root cause.
@@ -21,7 +21,7 @@
 
 ---
 
-## 1. What is in `YTAnimBoost-changes/`
+## 1. What is in the zip's `ytplus-dylibs/` folder
 
 That's the entire YTLite source (Makefile, `.x` and `.h` files, `Utils/`, `layout/`, `Resources/`, `FAQs/`, README, upstream workflows), plus:
 
@@ -49,12 +49,11 @@ The upstream workflows `main.yml` and `cyan_ts.yml` only run when started by han
 ## 2. Steps (PowerShell)
 
 ```powershell
-# 0. Extract ONLY the YTAnimBoost-changes folder into a fresh C:\devroot\ig\ytplus-dylibs
+# 0. Extract ONLY the zip's ytplus-dylibs folder; it becomes a fresh C:\devroot\ig\ytplus-dylibs
+#    (if that folder already exists, the repo was created before: use the §14 steps instead)
 cd C:\devroot\ig
 if (Test-Path ytplus-dylibs) { throw "C:\devroot\ig\ytplus-dylibs already exists - stop and ask the user" }
-if (Test-Path YTAnimBoost-changes) { throw "C:\devroot\ig\YTAnimBoost-changes already exists - stop and ask the user" }
-tar -xf combined-changes.zip YTAnimBoost-changes
-Rename-Item YTAnimBoost-changes ytplus-dylibs
+tar -xf combined-changes-2.zip ytplus-dylibs
 cd ytplus-dylibs
 
 # 1. Check gh and create the repo (no push yet), then allow Actions to write releases
@@ -137,9 +136,10 @@ Changed files (copy them over the existing `ytplus-dylibs` checkout and push to 
 
 ```powershell
 # from inside the ytplus-dylibs checkout (NOT C:\devroot\ig\YTLite)
-tar -xf C:\devroot\ig\combined-changes.zip YTAnimBoost-changes/YTAnimBoost YTAnimBoost-changes/.github/workflows/build-dylibs.yml
-Copy-Item -Recurse -Force YTAnimBoost-changes\* .   ; Copy-Item -Recurse -Force YTAnimBoost-changes\.github .
-Remove-Item -Recurse -Force YTAnimBoost-changes
+# (history: this round is superseded; to bring the checkout up to date use the §14 steps)
+tar -xf C:\devroot\ig\combined-changes-2.zip ytplus-dylibs/YTAnimBoost ytplus-dylibs/.github/workflows/build-dylibs.yml
+Copy-Item -Recurse -Force ytplus-dylibs\* .   ; Copy-Item -Recurse -Force ytplus-dylibs\.github .
+Remove-Item -Recurse -Force ytplus-dylibs
 git add -A
 git status --short     # expect: M YTAnimBoost/YTAnimBoost.m, M YTAnimBoost/build.sh, M .github/workflows/build-dylibs.yml, A YTAnimBoost/check-dylib.py
 git commit -m "YTAnimBoost: diagnostic build + LiveContainer load check" ; git push
@@ -212,7 +212,7 @@ Not proven: the private property name on the user's iOS version (the panel's N s
 - Not proven: compile, the HUD's look and behaviour on device, and 120Hz under LiveContainer (depends on LiveContainer's own Info.plist key, which the HUD status line shows).
 
 ## 14. Round 8 (2026-12-02): separate directories + independent CI jobs. Push to the SAME branch (`main`)
-**Layout** (repo root = the zip's `YTAnimBoost-changes/` folder):
+**Layout** (repo root = the `ytplus-dylibs/` folder of `C:\devroot\ig\combined-changes-2.zip`):
 - `AnimBoost/`: generic any-app tweak (`AnimBoost.m`, `AnimBoost.plist`)
 - `YTAnimBoost/`: YouTube-only tweak (`YTAnimBoost.m`, `YTNoAds.m`)
 - `tools/`: shared `build-dylib.sh <speed> <out.dylib> <sources...>` and `check-dylib.py`. These **moved** from `YTAnimBoost/build.sh` and `YTAnimBoost/check-dylib.py`, which no longer exist.
@@ -223,11 +223,15 @@ Not proven: the private property name on the user's iOS version (the panel's N s
 **Sync the checkout** (mirror, so the two moved files are deleted in the repo too), commit, then push to `main`:
 ```powershell
 cd C:\devroot\ig
-if (Test-Path YTAnimBoost-changes) { throw "C:\devroot\ig\YTAnimBoost-changes already exists - stop and ask the user" }
-tar -xf combined-changes.zip YTAnimBoost-changes
-robocopy YTAnimBoost-changes ytplus-dylibs /MIR /XD .git /NFL /NDL /NJH /NJS
+# extract into a staging folder: the zip's folder has the same name as the checkout, never extract it over the checkout
+$stage = "C:\devroot\ig\ytplus-dylibs-stage"
+if (Test-Path $stage) { throw "$stage already exists - stop and ask the user" }
+New-Item -ItemType Directory $stage | Out-Null
+tar -xf combined-changes-2.zip -C $stage ytplus-dylibs
+if (-not (Test-Path "$stage\ytplus-dylibs\YTReverb\YTReverb.m")) { throw "extract failed - stop and ask the user" }
+robocopy "$stage\ytplus-dylibs" ytplus-dylibs /MIR /XD .git /NFL /NDL /NJH /NJS
 if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }
-Remove-Item -Recurse -Force YTAnimBoost-changes
+Remove-Item -Recurse -Force $stage
 cd ytplus-dylibs
 git add -A
 git status --short   # expect: A AnimBoost/*, A tools/*, D YTAnimBoost/build.sh, D YTAnimBoost/check-dylib.py, M ... (no .deb, no YTLite.dylib, no GEMINI.md)
@@ -254,3 +258,76 @@ The user asked for the Instagram reverb tweak (`C:\devroot\ig\instreverblib\Inst
 - **Unverified.** Which path YouTube really uses (the renderer path is my best inference, not confirmed). It has never been compiled (there's no compiler on Windows). There may be small A/V offset if the decoder adds latency.
 - **CI:** new independent job `ytreverb` (macOS) produces the artifact `YTReverb`. `release` now needs it too.
 - **Push:** same §14 steps; `git status` should show `A YTReverb/*` and `M .github/workflows/build-dylibs.yml`, `M tools/build-dylib.sh`. Commit message: "YTReverb: reverb + pitch for YouTube".
+
+## 16. Round 10 (2026-12-07): YTReverb faint background buzz fixed
+The user heard a very faint background buzz with YTReverb on.
+- **Cause (measured with a line-for-line Python port of the DSP):** the output soft clip inherited from the Instagram code, `x(27+x²)/(27+9x²)`, bent every sample. On loud music at default settings it added intermodulation at −39 dB in the band 10–200 Hz around the music, against −61 dB without it.
+- **Fix:** it is replaced by a peak limiter that is exactly transparent below 0.98. At default settings it never engaged in tests (full-scale music, noise and drums peaked at 0.59–0.75 in the mix). NaN samples now become silence.
+- **Also:** pitch history is written while pitch is at 0, so turning pitch on doesn't replay stale audio. The renderer path closes timestamp gaps under 10 ms between decoded buffers.
+- **HUD:** the panel has a new line, `retimed N · limited N`. The panel is 10 pt taller.
+- **Unchanged:** the reverb and the pitch shifter, still the Instagram algorithms (Round 11 changes how the pitch shifter reads its delay line).
+- **Push:** same §14 steps. If Round 9 was already pushed, `git status` shows `M YTReverb/YTReverb.m` and `M YTReverb/YTReverbUI.m`. Commit message: "YTReverb: fix faint background buzz (soft clip -> transparent limiter)". If Round 9 was not pushed yet, push it as Round 9 describes; it includes this fix. If Round 10 was not pushed yet either, push Rounds 10 and 11 together (see §17).
+
+## 17. Round 11 (2026-12-07): YTReverb background hiss fixed
+The user heard a faint background hiss with YTReverb on.
+- **Cause (measured with a float32 line-for-line Python port of the new C code):** the pitch shifter from the Instagram code read its delay line with linear interpolation. With pitch at −0.4 semitones, the read position's fraction sweeps 0→1 about every 44 samples, so the interpolation error is re-modulated at about 1 kHz. That puts fizz around every high frequency, which is heard as hiss on cymbals and "s" sounds. Relative to the tone itself: −25 dB at 8 kHz, −16 dB at 12 kHz.
+  - The Round 10 soft-clip fix doesn't touch this: on music with highs, the hiss band (4–20 kHz) measured −43.8 dB both with and without the soft clip. Reverb alone adds nothing; it is linear and time-invariant.
+- **Fix:** the delay line is read with a 16-point Kaiser-windowed sinc (β 8, table of 256 phases, computed once at load). The 2-tap Hann crossfade, pitch ratio, window and smoothing are unchanged. The read is 8 samples (0.2 ms) later, so every point is already written.
+- **Measured:** hiss band on music with highs: −47 → −108 dB at the default −0.4 semitones, and −34…−47 → −83…−108 dB across −4…+4 semitones. The buzz and warble bands are unchanged at every setting; at ±1 semitone and beyond they come from the 2-tap crossfade design, which is not changed.
+- **Cost:** 16 multiply-adds per channel per tap; the table is 16 KB.
+- **Unverified:** compile (it uses only `sin`, `sqrt`, `fmax` and `fabs` from math.h, already available through Foundation), and the result on device.
+- **Zero-CI check with the old build:** tap Pitch "+" twice (−0.4 → 0.0). At 0 the pitch shifter is bypassed. If the hiss goes away, this was the cause.
+- **Push:** same §14 steps. `git status` shows `M YTReverb/YTReverb.m` (plus Round 10's files if Round 10 wasn't pushed). Commit message: "YTReverb: fix background hiss (pitch shifter: windowed-sinc read instead of linear interpolation)".
+
+## 18. Round 12 (2026-12-07): YTReverb debug info removed, 16-band EQ, 3 EQ presets
+The user asked for three things: remove the panel's debug info, add a simple 16-band EQ with movable bands, and add 3 custom presets just above Reset. Then they set the rule for Reset: "reset is like all above params to default but EQ switches to preset 1 (custom, not default; default is flat / EQ off)".
+- **Debug info removed:** the panel's status text, the 1-second timer that refreshed it, `YTReverb_StatusText`, and every counter and note behind it in `YTReverb.m` (per-path buffer counts, format/skip notes, retimed/limited counts, the AVAudioEngine start hook). The audio logic is unchanged: format fallbacks, retiming and the limiter all stay.
+- **EQ engine (`YTReverb.m`):**
+  - 16 peaking filters (RBJ Audio EQ Cookbook), Q 2.3, on the final mix (after reverb and pitch), before the limiter. Default bands 25, 38, 59, 91, 140, 215, 330, 510, 785 Hz, 1.2, 1.9, 2.9, 4.4, 6.8, 10.4, 16 kHz; ±12 dB.
+  - Bands at 0 dB are skipped; with every band flat the EQ stage is skipped and the audio is bit-exact.
+  - Auto headroom: the mix is lowered by the biggest boost, smoothed per sample. A new stream starts at the right level.
+  - The bands follow the panel every 8 samples and glide (1 dB and 1/6 octave per 1024 samples). A band that switches on starts from the signal it sits on.
+    - Measured: updating once per audio buffer left −45 dB clicks on a preset switch; every 8 samples gives −66 dB worst case, for any buffer size.
+  - Filters run in double precision (float32 measured −55 dB error at 20–25 Hz, 48 kHz).
+  - Every path reports its real sample rate: renderer from the decoded format, AVPlayer tap via a new `prepare` callback, AudioQueue from the tap format, AudioUnit from the stream format. A band at or above 0.45 × sample rate is skipped.
+- **Fixed while there** (my review plus an independent review):
+  - **Pitch to or from 0 st clicked.** The old code switched hard between the direct input and the shifter's delayed read, for example on Reset from 0 st or stepping 0 ↔ ±0.2 st. It now crossfades over 512 samples and the shifter keeps running during the fade. Measured on a port: −26 dB clicks → ≤ −76 dB. At 0 st with no fade running, the audio is still bit-exact.
+  - **Switching processing off and on replayed old audio** (up to 23 ms of it, plus the old reverb tail). The instance is now cleared on that switch, the same as after a seek. To support this, the AudioQueue, AVPlayer-tap and AudioUnit callbacks sync parameters every buffer, even while processing is off; the audio stays untouched while off.
+  - **A new stream (every seek or new video) started without EQ headroom**, so a boosted EQ played about 11 ms too loud. The headroom gain now starts at its target.
+  - **An EQ band gliding back to 0 dB switched off in one step.** It now stays on at exactly unity until its filter state has settled (< 1e-6), so there is no step.
+  - **VoiceOver:**
+    - The EQ strip's 16 elements are now created once and updated in place; rebuilding them lost VoiceOver focus.
+    - The Pitch, Reverb and Room sliders now speak their real values ("−0.4 semitones", "35 percent wet", "0.65") instead of a percentage of the slider.
+  - **AudioUnit path:** the stream format is re-checked after the app changes it, so a later switch to Int16 is never processed as float.
+  - **AVPlayer path:** one tap per audio track; it used to be one tap shared by all tracks.
+  - **Buffer bounds:** the frame count is capped by each buffer's byte size, so a short buffer is never read or written past its end.
+  - **Out-of-memory crash:** if re-creating the instance after a seek fails (out of memory), the audio passes through untouched instead of crashing.
+  - **Not changed** (reviewer's suspicions that need a device to confirm):
+    - On the YouTube renderer path, changes apply to audio as it is queued, so they may be heard only after what YouTube has already buffered.
+    - The status bar and rotation could stay stale in full-screen video.
+    - LiveContainer's main bundle at load time (the renderer path doesn't depend on it).
+- **Settings and presets:**
+  - Pitch, reverb mix, room and the on/off switch are saved as they change, under `YTReverb.Pitch`, `YTReverb.Wet`, `YTReverb.Room` and `YTReverb.Enabled` (the same keys as before this round, so earlier values carry over).
+  - There are 3 **EQ** presets. Each holds the 16 band frequencies and gains, starts flat (= EQ off, the default), and saves every EQ change into the selected preset. Pitch, reverb and room are not part of a preset.
+  - Keys: `YTReverb.Presets` (array of 3 dictionaries `{EQFreq: [16], EQGain: [16]}`) and `YTReverb.Preset` (selected index).
+  - Saved values are validated on load. Invalid frequencies fall back to the default set for that preset; invalid gains fall back to 0 dB band by band.
+  - **Reset:** pitch −0.4, reverb 35 %, room 0.65, processing on, and EQ preset 1 is selected **as saved**. Reset never erases a preset; "Flat" sets the selected preset's gains to 0 dB.
+- **Panel (`YTReverbUI.m`):** after Room come:
+  - an "EQ" row with a "Flat" button (all gains of the selected preset to 0 dB)
+  - a 16-bar strip: tap a bar or slide across it to pick a band; VoiceOver reads "Band n, frequency, gain"
+  - a Freq row: `[-]`/`[+]` move 1/12 octave, a log-scale slider limited to between the neighbouring bands (bands stay in order, ≥1/12 octave apart, 20 Hz–18 kHz)
+  - a Gain row: 1 dB steps
+  - a "Preset 1 | 2 | 3" segmented control (VoiceOver: "EQ preset"), just above Reset
+  
+  The panel is 190 × 296.5 pt; the height is computed from the layout metrics.
+- **API (`YTReverb.h`):** removed `YTReverb_StatusText`. Added `YTReverb_SetEQGain/GetEQGain/SetEQFreq/GetEQFreq/GetEQFreqRange/FlatEQ/SelectPreset/GetPreset`, plus `YTREVERB_EQ_BANDS` and `YTREVERB_PRESETS`.
+- **Verified (Python ports of the C code in the Claude scratchpad: `eq_sim.py`, `eq_click.py`, `eq_tick.py`, `eq_settle.py`, `pitch_fade.py`):**
+  - Each band peaks at its own frequency at exactly the set gain, at 44.1 and 48 kHz.
+  - It is stable at every allowed frequency and gain.
+  - It is bit-exact when flat, including after gliding back to flat.
+  - A preset switch that changes all 16 bands leaves −66 dB worst case away from the music, at 1024, 4096 and 471-frame buffers.
+  - Pitch fade (`pitch_fade.py`): around 0 → −0.4, −0.4 → 0, 0 → +0.2 and +0.2 → −0.2 st, the energy above 4 kHz on a 300 + 700 Hz signal is ≤ −76 dB (−26 dB with the old hard switch).
+  - Band switch-off (`eq_settle.py`): a band leaving 0 dB adds no step, and the audio is bit-exact again once the headroom gain is back at 1.
+  - 20,000 random frequency edits keep the bands ordered and spaced.
+- **Unverified:** compile, the panel's look on device, and the EQ by ear.
+- **Push:** same §14 steps. `git status` shows `M YTReverb/YTReverb.h`, `M YTReverb/YTReverb.m` and `M YTReverb/YTReverbUI.m` (plus earlier rounds' files if they weren't pushed). Commit message: "YTReverb: 16-band EQ with 3 EQ presets, Reset keeps presets, click and robustness fixes, remove debug info".

@@ -23,7 +23,7 @@ mkdir -p "$(dirname "$OUT")"
 xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -Wall \
   -miphoneos-version-min=14.0 \
   "-DANIM_SPEED=((float)$SPEED)" ${EXTRA_CFLAGS:-} \
-  -framework UIKit -framework QuartzCore -framework CoreGraphics \
+  -framework UIKit -framework QuartzCore \
   -install_name "@rpath/$(basename "$OUT")" \
   "$@" -o "$OUT"
 codesign -f -s - "$OUT"

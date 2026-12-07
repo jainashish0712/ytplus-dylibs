@@ -1,8 +1,8 @@
 // YTReverbUI.m - floating 🎛️ button + Reverb & Pitch panel for YTReverb.
 // Reused from instreverblib/InstagramReverbUI.m: pass-through overlay window, draggable button, the panel with
 // enable switch and Pitch / Reverb / Room sliders with +/- steppers, Reset. Dropped (Instagram-only): volume bar,
-// cache cleaner, 1440p / perf pills, image toggle. New: live status lines (which audio path YouTube uses),
-// status bar + rotation follow YouTube, button position is remembered, panel and button stay on screen after rotation.
+// cache cleaner, 1440p / perf pills, image toggle. New: 16-band EQ (bar strip to pick a band, Freq and Gain rows),
+// 3 EQ presets, status bar + rotation follow YouTube, button position is remembered, panel and button stay on screen.
 #import <UIKit/UIKit.h>
 #import "YTReverb.h"
 
@@ -30,6 +30,21 @@ static UIButton *CreateTinyStepButton(NSString *title) {
     btn.layer.cornerRadius = 3.5f;
     btn.layer.masksToBounds = YES;
     return btn;
+}
+
+// Frequencies are kept to readable values: 1 Hz below 1 kHz, 10 Hz below 10 kHz, 100 Hz above.
+static float RoundFreq(float hz) {
+    float step = hz < 1000.0f ? 1.0f : (hz < 10000.0f ? 10.0f : 100.0f);
+    return roundf(hz / step) * step;
+}
+
+static NSString *FreqText(float hz) {
+    if (hz < 1000.0f) return [NSString stringWithFormat:@"%.0f Hz", hz];
+    return [NSString stringWithFormat:(hz < 10000.0f ? @"%.2f kHz" : @"%.1f kHz"), hz / 1000.0f];
+}
+
+static NSString *DBText(float dB) {
+    return fabsf(dB) < 0.5f ? @"0 dB" : [NSString stringWithFormat:@"%+.0f dB", dB];
 }
 
 static CGPoint ClampCenter(CGPoint center, CGSize size, CGRect bounds, UIEdgeInsets margin) {
@@ -166,6 +181,86 @@ static UIViewController *AppTopViewController(void) {
 @end
 
 // ============================================================================
+// EQ bar strip: one bar per band (up = boost, down = cut). Tap a bar or slide across to pick the band to edit.
+// ============================================================================
+@interface YTRevEQStrip : UIView
+@property (nonatomic, assign) NSInteger selectedBand;
+@property (nonatomic, copy) void (^bandPicked)(NSInteger band);
+- (void)reload;
+@end
+
+@implementation YTRevEQStrip {
+    NSArray<UIAccessibilityElement *> *_axBars;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.06f];
+        self.layer.cornerRadius = 3.0f;
+        self.contentMode = UIViewContentModeRedraw;
+        [self addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTouch:)]];
+        [self addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleTouch:)]];
+    }
+    return self;
+}
+
+- (void)handleTouch:(UIGestureRecognizer *)g {
+    CGFloat w = self.bounds.size.width / YTREVERB_EQ_BANDS;
+    if (w <= 0) return;
+    NSInteger band = MAX(0, MIN(YTREVERB_EQ_BANDS - 1, (NSInteger)floor([g locationInView:self].x / w)));
+    if (band == self.selectedBand) return;
+    self.selectedBand = band;
+    [self reload];
+    if (self.bandPicked) self.bandPicked(band);
+}
+
+- (void)reload {
+    [self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGFloat w = self.bounds.size.width / YTREVERB_EQ_BANDS, mid = self.bounds.size.height / 2.0f;
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1.0f alpha:0.10f].CGColor);
+    CGContextFillRect(ctx, CGRectMake(self.selectedBand * w, 0, w, self.bounds.size.height));
+    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1.0f alpha:0.25f].CGColor);
+    CGContextFillRect(ctx, CGRectMake(0, mid - 0.25f, self.bounds.size.width, 0.5f));
+    for (int i = 0; i < YTREVERB_EQ_BANDS; i++) {
+        float g = YTReverb_GetEQGain(i);
+        CGFloat h = MAX(1.0f, fabsf(g) / 12.0f * (mid - 1.0f));
+        UIColor *c = i == self.selectedBand ? ACCENT_COLOR : [UIColor colorWithWhite:1.0f alpha:0.55f];
+        CGContextSetFillColorWithColor(ctx, c.CGColor);
+        CGContextFillRect(ctx, CGRectMake(i * w + 1.5f, g >= 0 ? mid - h : mid, MAX(1.0f, w - 3.0f), h));
+    }
+}
+
+- (BOOL)isAccessibilityElement {
+    return NO;
+}
+
+// Created once and updated on every query: rebuilding the elements would make VoiceOver lose its place.
+- (NSArray *)accessibilityElements {
+    if (!_axBars) {
+        NSMutableArray *bars = [NSMutableArray array];
+        for (int i = 0; i < YTREVERB_EQ_BANDS; i++)
+            [bars addObject:[[UIAccessibilityElement alloc] initWithAccessibilityContainer:self]];
+        _axBars = bars;
+    }
+    CGFloat w = self.bounds.size.width / YTREVERB_EQ_BANDS;
+    for (int i = 0; i < YTREVERB_EQ_BANDS; i++) {
+        UIAccessibilityElement *e = _axBars[i];
+        e.accessibilityFrameInContainerSpace = CGRectMake(i * w, 0, w, self.bounds.size.height);
+        e.accessibilityLabel = [NSString stringWithFormat:@"Band %d, %@", i + 1, FreqText(YTReverb_GetEQFreq(i))];
+        e.accessibilityValue = DBText(YTReverb_GetEQGain(i));
+        e.accessibilityTraits = UIAccessibilityTraitButton | (i == self.selectedBand ? UIAccessibilityTraitSelected : 0);
+    }
+    return _axBars;
+}
+
+@end
+
+// ============================================================================
 // Reverb & Pitch panel
 // ============================================================================
 @interface YTRevHUDView : UIView <UIGestureRecognizerDelegate>
@@ -194,18 +289,37 @@ static UIViewController *AppTopViewController(void) {
 @property (nonatomic, strong) UILabel *roomValLabel;
 @property (nonatomic, strong) UISlider *roomSlider;
 
+@property (nonatomic, strong) UILabel *eqTitleLabel;
+@property (nonatomic, strong) UIButton *flatBtn;
+@property (nonatomic, strong) YTRevEQStrip *eqStrip;
+
+@property (nonatomic, strong) UILabel *freqTitleLabel;
+@property (nonatomic, strong) UIButton *freqMinusBtn;
+@property (nonatomic, strong) UIButton *freqPlusBtn;
+@property (nonatomic, strong) UILabel *freqValLabel;
+@property (nonatomic, strong) UISlider *freqSlider;
+
+@property (nonatomic, strong) UILabel *gainTitleLabel;
+@property (nonatomic, strong) UIButton *gainMinusBtn;
+@property (nonatomic, strong) UIButton *gainPlusBtn;
+@property (nonatomic, strong) UILabel *gainValLabel;
+@property (nonatomic, strong) UISlider *gainSlider;
+
+@property (nonatomic, strong) UILabel *presetTitleLabel;
+@property (nonatomic, strong) UISegmentedControl *presetControl;
+
 @property (nonatomic, strong) UIButton *resetBtn;
-@property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) NSTimer *statusTimer;
 @property (nonatomic, copy) void (^closeHandler)(void);
 @property (nonatomic, copy) void (^enabledChanged)(void);
 
++ (CGFloat)preferredHeight;
 - (void)refreshValues;
-- (void)startStatusUpdates;
-- (void)stopStatusUpdates;
 @end
 
 @implementation YTRevHUDView
+
+static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlockGap = 4.0f, kStripH = 22.0f,
+                     kPresetH = 18.0f, kResetH = 20.0f;
 
 - (UILabel *)rowLabel:(NSString *)text {
     UILabel *l = [[UILabel alloc] init];
@@ -319,22 +433,52 @@ static UIViewController *AppTopViewController(void) {
         _roomValLabel = [self valueLabel];
         _roomSlider = [self sliderFrom:0.1f to:0.98f action:@selector(roomChanged:) thumb:thumb label:@"Room size"];
 
+        // EQ: strip picks the band; Freq moves it 1/12 octave per tap (between its neighbours), Gain 1 dB per tap
+        _eqTitleLabel = [self rowLabel:@"EQ"];
+        _flatBtn = [self stepButton:@"Flat" action:@selector(flatTapped) label:@"Flat EQ"];
+        _eqStrip = [[YTRevEQStrip alloc] init];
+        __weak typeof(self) weakSelf = self;
+        _eqStrip.bandPicked = ^(NSInteger band) {
+            [weakSelf showBand];
+        };
+        [_contentContainer addSubview:_eqStrip];
+
+        _freqTitleLabel = [self rowLabel:@"Freq"];
+        _freqMinusBtn = [self stepButton:@"-" action:@selector(freqMinusTapped) label:@"Lower frequency"];
+        _freqPlusBtn = [self stepButton:@"+" action:@selector(freqPlusTapped) label:@"Higher frequency"];
+        _freqValLabel = [self valueLabel];
+        _freqSlider = [self sliderFrom:log2f(20.0f) to:log2f(18000.0f) action:@selector(freqChanged:) thumb:thumb label:@"Band frequency"];
+        _freqSlider.minimumTrackTintColor = [UIColor colorWithWhite:1.0f alpha:0.35f];  // a position, not an amount
+
+        _gainTitleLabel = [self rowLabel:@"Gain"];
+        _gainMinusBtn = [self stepButton:@"-" action:@selector(gainMinusTapped) label:@"Cut band"];
+        _gainPlusBtn = [self stepButton:@"+" action:@selector(gainPlusTapped) label:@"Boost band"];
+        _gainValLabel = [self valueLabel];
+        _gainSlider = [self sliderFrom:-12.0f to:12.0f action:@selector(gainChanged:) thumb:thumb label:@"Band gain"];
+
+        // EQ presets: each keeps the band frequencies and gains; EQ changes are saved into the selected one
+        _presetTitleLabel = [self rowLabel:@"Preset"];
+        _presetControl = [[UISegmentedControl alloc] initWithItems:@[@"1", @"2", @"3"]];
+        _presetControl.accessibilityLabel = @"EQ preset";
+        _presetControl.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.08f];
+        _presetControl.selectedSegmentTintColor = ACCENT_COLOR;
+        UIFont *segFont = [UIFont systemFontOfSize:9.0f weight:UIFontWeightSemibold];
+        [_presetControl setTitleTextAttributes:@{NSFontAttributeName: segFont, NSForegroundColorAttributeName: [UIColor colorWithWhite:0.85f alpha:1.0f]}
+                                      forState:UIControlStateNormal];
+        [_presetControl setTitleTextAttributes:@{NSFontAttributeName: segFont, NSForegroundColorAttributeName: UIColor.whiteColor}
+                                      forState:UIControlStateSelected];
+        [_presetControl addTarget:self action:@selector(presetChanged:) forControlEvents:UIControlEventValueChanged];
+        [_contentContainer addSubview:_presetControl];
+
         _resetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_resetBtn setTitle:@"Reset" forState:UIControlStateNormal];
+        _resetBtn.accessibilityHint = @"Pitch, reverb and room to defaults, processing on, EQ preset 1";
         [_resetBtn setTitleColor:[UIColor colorWithWhite:0.75f alpha:1.0f] forState:UIControlStateNormal];
         _resetBtn.titleLabel.font = [UIFont systemFontOfSize:8.5f weight:UIFontWeightMedium];
         _resetBtn.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.07f];
         _resetBtn.layer.cornerRadius = 4.5f;
         [_resetBtn addTarget:self action:@selector(resetTapped) forControlEvents:UIControlEventTouchUpInside];
         [_contentContainer addSubview:_resetBtn];
-
-        _statusLabel = [[UILabel alloc] init];
-        _statusLabel.numberOfLines = 0;
-        _statusLabel.font = [UIFont monospacedDigitSystemFontOfSize:7.0f weight:UIFontWeightRegular];
-        _statusLabel.textColor = [UIColor colorWithWhite:0.80f alpha:1.0f];
-        _statusLabel.adjustsFontSizeToFitWidth = YES;
-        _statusLabel.minimumScaleFactor = 0.7f;
-        [_contentContainer addSubview:_statusLabel];
 
         UIPanGestureRecognizer *hudPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         hudPan.delegate = self;
@@ -346,7 +490,10 @@ static UIViewController *AppTopViewController(void) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    return !([touch.view isKindOfClass:UIControl.class] || [touch.view.superview isKindOfClass:UIControl.class]);
+    // Panel drag only from empty areas: never from a control (sliders, segments) or the EQ strip (it has its own slide)
+    for (UIView *v = touch.view; v && v != self; v = v.superview)
+        if ([v isKindOfClass:UIControl.class] || v == _eqStrip) return NO;
+    return YES;
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
@@ -368,7 +515,8 @@ static UIViewController *AppTopViewController(void) {
     CGFloat pad = 8.0f;
     CGFloat w = self.bounds.size.width - pad * 2.0f;
     CGFloat hudWidth = self.bounds.size.width;
-    CGFloat y = 7.0f, headerH = 20.0f, centerX = hudWidth / 2.0f;
+    __block CGFloat y = 7.0f;  // advanced by the layRows block below
+    CGFloat headerH = 20.0f, centerX = hudWidth / 2.0f;
 
     _closeBtn.frame = CGRectMake(centerX - 10.0f, y, 20.0f, headerH);
     _titleLabel.frame = CGRectMake(pad, y, (centerX - 12.0f) - pad, headerH);
@@ -377,65 +525,95 @@ static UIViewController *AppTopViewController(void) {
     _separator.frame = CGRectMake(pad, y, w, 0.5f);
     y += 4.5f;
 
-    CGFloat rowH = 14.0f, sliderH = 14.0f, rowSpacing = 2.0f, blockGap = 4.0f;
+    CGFloat rowH = kRowH, sliderH = kSliderH, rowSpacing = kRowSpacing, blockGap = kBlockGap;
     CGFloat labelW = 32.0f, btnW = 14.0f, btnH = 13.0f, btnGap = 2.5f;
     CGFloat minusX = pad + labelW + 1.0f, plusX = minusX + btnW + btnGap, valX = plusX + btnW + 3.0f;
     CGFloat valW = (pad + w) - valX;
 
-    NSArray<NSArray<UIView *> *> *rows = @[
+    void (^layRows)(NSArray<NSArray<UIView *> *> *) = ^(NSArray<NSArray<UIView *> *> *rows) {
+        for (NSArray<UIView *> *r in rows) {
+            r[0].frame = CGRectMake(pad, y, labelW, rowH);
+            r[1].frame = CGRectMake(minusX, y + 0.5f, btnW, btnH);
+            r[2].frame = CGRectMake(plusX, y + 0.5f, btnW, btnH);
+            r[3].frame = CGRectMake(valX, y, valW, rowH);
+            y += rowH + rowSpacing;
+            r[4].frame = CGRectMake(pad, y, w, sliderH);
+            y += sliderH + blockGap;
+        }
+    };
+    layRows(@[
         @[_pitchTitleLabel, _pitchMinusBtn, _pitchPlusBtn, _pitchValLabel, _pitchSlider],
         @[_mixTitleLabel, _mixMinusBtn, _mixPlusBtn, _mixValLabel, _mixSlider],
         @[_roomTitleLabel, _roomMinusBtn, _roomPlusBtn, _roomValLabel, _roomSlider],
-    ];
-    for (NSArray<UIView *> *r in rows) {
-        r[0].frame = CGRectMake(pad, y, labelW, rowH);
-        r[1].frame = CGRectMake(minusX, y + 0.5f, btnW, btnH);
-        r[2].frame = CGRectMake(plusX, y + 0.5f, btnW, btnH);
-        r[3].frame = CGRectMake(valX, y, valW, rowH);
-        y += rowH + rowSpacing;
-        r[4].frame = CGRectMake(pad, y, w, sliderH);
-        y += sliderH + blockGap;
-    }
+    ]);
+
+    _eqTitleLabel.frame = CGRectMake(pad, y, labelW, rowH);
+    _flatBtn.frame = CGRectMake(pad + w - 30.0f, y + 0.5f, 30.0f, btnH);
+    y += rowH + rowSpacing;
+    _eqStrip.frame = CGRectMake(pad, y, w, kStripH);
+    y += kStripH + blockGap;
+    layRows(@[
+        @[_freqTitleLabel, _freqMinusBtn, _freqPlusBtn, _freqValLabel, _freqSlider],
+        @[_gainTitleLabel, _gainMinusBtn, _gainPlusBtn, _gainValLabel, _gainSlider],
+    ]);
+
     y += 1.0f;
-    _resetBtn.frame = CGRectMake(pad, y, w, 20.0f);
-    y += 20.0f + 4.0f;
-    _statusLabel.frame = CGRectMake(pad, y, w, self.bounds.size.height - y - 5.0f);
+    _presetTitleLabel.frame = CGRectMake(pad, y, labelW, kPresetH);
+    _presetControl.frame = CGRectMake(pad + labelW + 1.0f, y, w - labelW - 1.0f, kPresetH);
+    y += kPresetH + 4.0f;
+    _resetBtn.frame = CGRectMake(pad, y, w, kResetH);
+}
+
+// Same metrics as layoutSubviews: header, 5 slider rows (pitch, reverb, room, freq, gain), EQ label + strip, presets, reset.
++ (CGFloat)preferredHeight {
+    return 7.0f + 20.0f + 3.0f + 4.5f + 5.0f * (kRowH + kRowSpacing + kSliderH + kBlockGap) +
+           (kRowH + kRowSpacing + kStripH + kBlockGap) + 1.0f + kPresetH + 4.0f + kResetH + 7.0f;
 }
 
 - (void)showPitch:(float)p {
     self.pitchSlider.value = p;
     self.pitchValLabel.text = fabsf(p) < 0.01f ? @"0.0 st" : [NSString stringWithFormat:@"%+0.1f st", p];
+    self.pitchSlider.accessibilityValue = [NSString stringWithFormat:@"%@ semitones", fabsf(p) < 0.01f ? @"0" :
+                                           [NSString stringWithFormat:@"%+0.1f", p]];
 }
 
 - (void)showWet:(float)wet {
     self.mixSlider.value = wet;
     self.mixValLabel.text = [NSString stringWithFormat:@"Dry %.0f%% / Wet %.0f%%", (1.0f - wet) * 100.0f, wet * 100.0f];
+    self.mixSlider.accessibilityValue = [NSString stringWithFormat:@"%.0f percent wet", wet * 100.0f];
 }
 
 - (void)showRoom:(float)room {
     self.roomSlider.value = room;
     self.roomValLabel.text = [NSString stringWithFormat:@"%.2f", room];
+    self.roomSlider.accessibilityValue = self.roomValLabel.text;
+}
+
+// Selected band -> Freq and Gain rows (the Freq slider spans only where this band may move: between its neighbours).
+- (void)showBand {
+    int b = (int)self.eqStrip.selectedBand;
+    float f = YTReverb_GetEQFreq(b), g = YTReverb_GetEQGain(b), lo = 20.0f, hi = 18000.0f;
+    YTReverb_GetEQFreqRange(b, &lo, &hi);
+    self.freqSlider.minimumValue = log2f(lo);
+    self.freqSlider.maximumValue = log2f(hi);
+    self.freqSlider.value = log2f(f);
+    self.freqValLabel.text = FreqText(f);
+    self.freqSlider.accessibilityLabel = [NSString stringWithFormat:@"Band %d frequency", b + 1];
+    self.freqSlider.accessibilityValue = FreqText(f);
+    self.gainSlider.value = g;
+    self.gainValLabel.text = DBText(g);
+    self.gainSlider.accessibilityLabel = [NSString stringWithFormat:@"Band %d gain", b + 1];
+    self.gainSlider.accessibilityValue = DBText(g);
+    [self.eqStrip reload];
 }
 
 - (void)refreshValues {
     self.enableSwitch.on = YTReverb_IsEnabled();
+    self.presetControl.selectedSegmentIndex = YTReverb_GetPreset();
     [self showPitch:YTReverb_GetPitch()];
     [self showWet:YTReverb_GetWet()];
     [self showRoom:YTReverb_GetRoomSize()];
-    self.statusLabel.text = YTReverb_StatusText();
-}
-
-- (void)startStatusUpdates {
-    [self.statusTimer invalidate];
-    __weak typeof(self) weakSelf = self;
-    self.statusTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
-        weakSelf.statusLabel.text = YTReverb_StatusText();
-    }];
-}
-
-- (void)stopStatusUpdates {
-    [self.statusTimer invalidate];
-    self.statusTimer = nil;
+    [self showBand];
 }
 
 - (void)enableToggled:(UISwitch *)sender {
@@ -480,8 +658,50 @@ static UIViewController *AppTopViewController(void) {
     [self showRoom:sender.value];
 }
 
+- (void)freqStep:(int)direction {
+    int b = (int)self.eqStrip.selectedBand;
+    YTReverb_SetEQFreq(b, RoundFreq(YTReverb_GetEQFreq(b) * powf(2.0f, direction / 12.0f)));  // 1/12 octave
+    [self showBand];
+}
+- (void)freqMinusTapped { [self freqStep:-1]; }
+- (void)freqPlusTapped { [self freqStep:1]; }
+- (void)freqChanged:(UISlider *)sender {
+    int b = (int)self.eqStrip.selectedBand;
+    YTReverb_SetEQFreq(b, RoundFreq(exp2f(sender.value)));
+    float f = YTReverb_GetEQFreq(b);
+    self.freqValLabel.text = FreqText(f);  // the slider keeps the finger's position while dragging
+    self.freqSlider.accessibilityValue = FreqText(f);
+    [self.eqStrip reload];
+}
+
+- (void)gainSet:(float)dB {
+    int b = (int)self.eqStrip.selectedBand;
+    YTReverb_SetEQGain(b, roundf(fmaxf(-12.0f, fminf(12.0f, dB))));
+    [self showBand];
+}
+- (void)gainMinusTapped { [self gainSet:YTReverb_GetEQGain((int)self.eqStrip.selectedBand) - 1.0f]; }
+- (void)gainPlusTapped { [self gainSet:YTReverb_GetEQGain((int)self.eqStrip.selectedBand) + 1.0f]; }
+- (void)gainChanged:(UISlider *)sender {
+    int b = (int)self.eqStrip.selectedBand;
+    YTReverb_SetEQGain(b, roundf(sender.value));
+    float g = YTReverb_GetEQGain(b);
+    self.gainValLabel.text = DBText(g);
+    self.gainSlider.accessibilityValue = DBText(g);
+    [self.eqStrip reload];
+}
+
+- (void)flatTapped {
+    YTReverb_FlatEQ();
+    [self showBand];
+}
+
+- (void)presetChanged:(UISegmentedControl *)sender {
+    YTReverb_SelectPreset((int)sender.selectedSegmentIndex);
+    [self refreshValues];
+}
+
 - (void)resetTapped {
-    YTReverb_ResetDefaults();
+    YTReverb_ResetDefaults();  // pitch, reverb, room to defaults; EQ preset 1 selected as saved
     [self refreshValues];
     if (self.enabledChanged) self.enabledChanged();
 }
@@ -569,7 +789,7 @@ static UIViewController *AppTopViewController(void) {
     if (!container) return;
 
     CGRect b = container.bounds;
-    CGFloat hudW = 190.0f, hudH = 250.0f;
+    CGFloat hudW = 190.0f, hudH = [YTRevHUDView preferredHeight];
     CGRect frame = CGRectMake(b.size.width - hudW - 10.0f, b.size.height - hudH - 100.0f, hudW, hudH);
     if (!self.hudView) {
         self.hudView = [[YTRevHUDView alloc] initWithFrame:frame];
@@ -587,7 +807,6 @@ static UIViewController *AppTopViewController(void) {
     self.hudView.center = ClampCenter(self.hudView.center, frame.size, b, UIEdgeInsetsMake(35, 6, 25, 6));
     [container addSubview:self.hudView];
     [container bringSubviewToFront:self.hudView];
-    [self.hudView startStatusUpdates];
 
     self.hudView.alpha = 0.0f;
     self.hudView.transform = CGAffineTransformMakeScale(0.85f, 0.85f);
@@ -602,7 +821,6 @@ static UIViewController *AppTopViewController(void) {
 - (void)hideHUD {
     if (!self.isHUDVisible) return;
     self.isHUDVisible = NO;
-    [self.hudView stopStatusUpdates];
     [UIView animateWithDuration:0.2 animations:^{
         self.hudView.alpha = 0.0f;
         self.hudView.transform = CGAffineTransformMakeScale(0.85f, 0.85f);
