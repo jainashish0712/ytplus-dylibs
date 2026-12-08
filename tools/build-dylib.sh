@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds one tweak dylib (needs macOS + Xcode). Shared by AnimBoost/ (any app), YTAnimBoost/ and YTReverb/ (YouTube).
 # Extra frameworks / optimisation go in EXTRA_CFLAGS (one clang call compiles and links).
+# Every framework the shared code calls is linked explicitly: relying on UIKit to pull one in broke the link once
+# (CoreGraphics, CI run 47825363574).
 # Usage: tools/build-dylib.sh <speed> <output.dylib> <source.m>...
 #   speed: default animation speed compiled in as ANIM_SPEED (0.25-10)
 #   EXTRA_CFLAGS=-DYTAB_DIAG=1 tools/build-dylib.sh ...   builds the YTAnimBoost diagnostic variant
@@ -23,7 +25,7 @@ mkdir -p "$(dirname "$OUT")"
 xcrun -sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc -Wall \
   -miphoneos-version-min=14.0 \
   "-DANIM_SPEED=((float)$SPEED)" ${EXTRA_CFLAGS:-} \
-  -framework UIKit -framework QuartzCore \
+  -framework Foundation -framework CoreFoundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
   -install_name "@rpath/$(basename "$OUT")" \
   "$@" -o "$OUT"
 codesign -f -s - "$OUT"

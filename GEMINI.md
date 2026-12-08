@@ -18,6 +18,7 @@
 3. **Don't touch `C:\devroot\ig\YTLite`.** It's the user's clone of `dayanch96/YTLite`; leave it as it is.
 4. **Don't edit `YTAnimBoost/` or the workflow before the first CI run.** The first run is the first real compile. If it fails, fix only the reported root cause.
 5. Report outcomes truthfully. If a step fails, say so and quote the error.
+6. **Never undo a fix made on GitHub.** Before every commit, run `git status --short` and compare it with the files that round's section lists. Any other modified or deleted file means the repo has a change the zip doesn't (for example, a fix committed on GitHub). Restore it with `git checkout -- <path>`, don't commit it, and tell the user which file it was. (Round 12's push reverted the CoreGraphics fix this way; see §19.)
 
 ---
 
@@ -331,3 +332,17 @@ The user asked for three things: remove the panel's debug info, add a simple 16-
   - 20,000 random frequency edits keep the bands ordered and spaced.
 - **Unverified:** compile, the panel's look on device, and the EQ by ear.
 - **Push:** same §14 steps. `git status` shows `M YTReverb/YTReverb.h`, `M YTReverb/YTReverb.m` and `M YTReverb/YTReverbUI.m` (plus earlier rounds' files if they weren't pushed). Commit message: "YTReverb: 16-band EQ with 3 EQ presets, Reset keeps presets, click and robustness fixes, remove debug info".
+
+## 19. Round 13 (2026-12-08): CI fix, CoreGraphics link restored
+Run 47825363574 (commit `be83af7` "Eq and noise check fix", the Round 12 push) failed:
+- **YTReverb and AnimBoost jobs:** both compiled with no warnings, then failed to link: `Undefined symbols for architecture arm64: _CGContextFillRect, _CGAffineTransformMakeScale, _CGPointZero, _CGRectGetMaxX ...`.
+  - Cause: commit `48dae83` "Link CoreGraphics in tools/build-dylib.sh" was made on GitHub only, and the zip's `tools/build-dylib.sh` didn't have it, so the Round 12 push reverted that line. The rule in §0.6 now prevents this.
+- **YTAnimBoost job:** "The job was not acquired by Runner of type hosted even after multiple attempts". This is GitHub's macOS runner capacity, not the code. It runs again on the next push.
+
+**Fix:**
+- `tools/build-dylib.sh` links `-framework CoreGraphics` again (the same line as `48dae83`).
+- `.gitignore` now equals the repo's copy. It had two lines that existed only on GitHub (`/GEMINI - Copy.md`, `/handover.md`), so it shows no change.
+
+**Push:** same §14 steps. `git status --short` should show only `M tools/build-dylib.sh` and `M GEMINI.md`. Per §0.6, restore anything else instead of committing it; this includes `D` for `Makefile.make`, `YTAnimBoost/build.sh` or `YTAnimBoost/check-dylib.py`, which exist only on GitHub and are not used by CI. Commit message: "Restore CoreGraphics link (reverted by the Round 12 push)".
+
+**Expected:** all four build jobs pass. The Round 12 YTReverb code already compiled cleanly in the failed run; only the link step was missing.
