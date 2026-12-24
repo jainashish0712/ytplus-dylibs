@@ -85,7 +85,7 @@ typedef struct {
     bool eqDirty;         // sample rate changed: recompute every band
     bool eqStarted;       // first EQSync done (the headroom gain starts at its target, not at 1)
     int eqTick;           // samples until the next EQSync
-    float eqPre;          // auto headroom: the mix is lowered by the biggest boost (target, set every EQSync)
+    float eqPre;          // auto headroom: mix is lowered by half the biggest boost (target, set every EQSync)
     float eqPreCur;       // ...applied smoothed per sample: a stepped gain ticks (-55 dB measured vs -98 dB)
     float eqX1L, eqX2L, eqX1R, eqX2R;  // last two samples entering the EQ (seed for a band that switches on)
     float sampleRate;     // stream rate, reported by each audio path (44100 until then)
@@ -133,7 +133,10 @@ static float g_hann[HANN_SIZE + 1];
 
 static void InitHannTable(void) {
     for (int k = 0; k <= HANN_SIZE; ++k) {
-        g_hann[k] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * (float)k / (float)HANN_SIZE));
+        float h = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * (float)k / (float)HANN_SIZE));
+        float h1 = 1.0f - h;
+        // Equal-power crossfade without slope cusps: w0(off0)^2 + w1(off1)^2 == 1 at every sample.
+        g_hann[k] = h / sqrtf(h * h + h1 * h1);
     }
 }
 
@@ -290,7 +293,9 @@ static void EQSync(ReverbDSP *dsp) {
         }
     }
     dsp->eqDirty = false;
-    dsp->eqPre = powf(10.0f, -maxBoost / 20.0f);
+    // Halve the pre-headroom cut so boosting one band doesn't drop the rest of the mix by the full boost;
+    // the transparent peak limiter below catches remaining peaks while flat EQ stays exact 1.0.
+    dsp->eqPre = powf(10.0f, (-0.5f * maxBoost) / 20.0f);
     if (!dsp->eqStarted) {  // new stream: no fade from 1 (a boosted preset would start ~11 ms too loud)
         dsp->eqPreCur = dsp->eqPre;
         dsp->eqStarted = true;
@@ -348,7 +353,7 @@ static inline void ProcessSampleStereo(ReverbDSP *dsp, float inL, float inR, flo
         if (off1 >= windowSize) off1 -= windowSize;
 
         float w0 = HannLookup(off0);
-        float w1 = 1.0f - w0;
+        float w1 = HannLookup(off1);
 
         float sL0, sR0, sL1, sR1;
         SincRead(dsp, off0, &sL0, &sR0);
@@ -386,8 +391,12 @@ static inline void ProcessSampleStereo(ReverbDSP *dsp, float inL, float inR, flo
     float wetL = (revL * 0.85f) + (revR * 0.15f);
     float wetR = (revR * 0.85f) + (revL * 0.15f);
 
-    float oL = (pInL * dsp->dry) + (wetL * dsp->wet);
-    float oR = (pInR * dsp->dry) + (wetR * dsp->wet);
+    // Normalize for uncorrelated dry/wet power while keeping the exact dry:wet ratio
+    // (+2.64 dB at the default 65/35 split, exact 1.0 at 100% dry or 100% wet).
+    float mixEnergy = (dsp->dry * dsp->dry) + (dsp->wet * dsp->wet);
+    float mixNorm = mixEnergy > 1e-6f ? 1.0f / sqrtf(mixEnergy) : 1.0f;
+    float oL = ((pInL * dsp->dry) + (wetL * dsp->wet)) * mixNorm;
+    float oR = ((pInR * dsp->dry) + (wetR * dsp->wet)) * mixNorm;
 
     // EQ: only active bands run; with every band at 0 dB this whole block is skipped.
     float eqInL = oL, eqInR = oR;
