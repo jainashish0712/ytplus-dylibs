@@ -88,9 +88,11 @@ jobs:
 
       - name: Build YTAnimBoost.dylib
         run: |
-          bash tools/build-dylib.sh "$SPEED" out/YTAnimBoost/YTAnimBoost.dylib YTAnimBoost/YTAnimBoost.m YTAnimBoost/YTNoAds.m
+          EXTRA_CFLAGS="-framework AVFoundation -framework MediaPlayer" \
+            bash tools/build-dylib.sh "$SPEED" out/YTAnimBoost/YTAnimBoost.dylib YTAnimBoost/YTAnimBoost.m YTAnimBoost/YTNoAds.m YTAnimBoost/YTPlayerGestures.m
           # Same tweak + on-screen diagnostic panel. Inject this one INSTEAD of YTAnimBoost.dylib, never both.
-          EXTRA_CFLAGS=-DYTAB_DIAG=1 bash tools/build-dylib.sh "$SPEED" out/YTAnimBoost/YTAnimBoost-diag.dylib YTAnimBoost/YTAnimBoost.m YTAnimBoost/YTNoAds.m
+          EXTRA_CFLAGS="-DYTAB_DIAG=1 -framework AVFoundation -framework MediaPlayer" \
+            bash tools/build-dylib.sh "$SPEED" out/YTAnimBoost/YTAnimBoost-diag.dylib YTAnimBoost/YTAnimBoost.m YTAnimBoost/YTNoAds.m YTAnimBoost/YTPlayerGestures.m
 
       - name: Extract YTLite.dylib from the YouTube Plus .deb
         run: |

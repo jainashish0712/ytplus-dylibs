@@ -122,6 +122,7 @@ static void hook_sendEventFast(UIApplication *self, SEL _cmd, UIEvent *event) {
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 NSString *YTNoAdsStatus(void); // YTNoAds.m
+NSString *YTPlayerGesturesStatus(void); // YTPlayerGestures.m
 static NSCountedSet *gAnimCallers, *gLinkCallers; // image (binary) name of whoever added the animation / display link
 static double gAnimDurSum, gAnimDurMax;           // guarded by @synchronized(gAnimCallers)
 static double gSelfTest = -1;                     // seconds a 1.0s probe animation really took; -1 = not run yet
@@ -401,6 +402,7 @@ static void diagTick(void) {
          "worst up->action: %.0fms via %@\n"
          "taps waiting for a double-tap: %@\n"
          "touch fixes: scroll delay off, double-tap window %.2fs on %u, miniplayer double-taps skipped %u\n"
+         "side gestures: %@\n"
          "ads: %@",
         UIDevice.currentDevice.systemVersion, ANIM_SPEED,
         [speeds componentsJoinedByString:@", "], test,
@@ -418,7 +420,7 @@ static void diagTick(void) {
         @(getenv("ANIMBOOST_CORE") ?: "undecided"),
         msBetween(gDownAt, gReactDown), msBetween(gUpAt, gReactUp), msBetween(gUpAt, gActionAt), gActionBy,
         gWorstAction * 1000, gWorstBy, tapWaits,
-        DOUBLE_TAP_WINDOW, gDoubleTapsShortened, gMiniDoubleTapsFailed, YTNoAdsStatus()];
+        DOUBLE_TAP_WINDOW, gDoubleTapsShortened, gMiniDoubleTapsFailed, YTPlayerGesturesStatus(), YTNoAdsStatus()];
     CGFloat width = key.bounds.size.width - 16;
     CGFloat height = [gPanel sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height;
     // Bottom, above the tab bar, away from the top bar (search, cast).
@@ -473,6 +475,8 @@ static void hook_addAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, NSStri
     orig_addAnimation(self, _cmd, anim, key);
 }
 
+void YTPlayerGesturesInit(void); // YTPlayerGestures.m
+
 __attribute__((constructor)) static void YTAnimBoostInit(void) {
     // Default quality for YouChooseQuality (a separate dylib): enabled, 1440p60 or the closest format YouTube offers,
     // in all 5 of its scenarios (Wi-Fi, cellular, AirPlay Wi-Fi, AirPlay cellular, Low Power). These are only
@@ -487,6 +491,7 @@ __attribute__((constructor)) static void YTAnimBoostInit(void) {
     gWaitedOn = [NSHashTable weakObjectsHashTable];
     swizzle(UIGestureRecognizer.class, @selector(requireGestureRecognizerToFail:), (IMP)hook_requireToFail, (IMP *)&orig_requireToFail);
     swizzle(UIApplication.class, @selector(sendEvent:), (IMP)hook_sendEventFast, (IMP *)&orig_sendEventFast);
+    YTPlayerGesturesInit();
 #if YTAB_DIAG
     diagInit();
 #endif
