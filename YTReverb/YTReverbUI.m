@@ -4,6 +4,7 @@
 // cache cleaner, 1440p / perf pills, image toggle. New: 16-band EQ (bar strip to pick a band, Freq and Gain rows),
 // 3 EQ presets, status bar + rotation follow YouTube, button position is remembered, panel and button stay on screen.
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "YTReverb.h"
 
 #define ACCENT_COLOR [UIColor colorWithRed:(29.0f / 255.0f) green:(185.0f / 255.0f) blue:(84.0f / 255.0f) alpha:1.0f]
@@ -289,6 +290,18 @@ static UIViewController *AppTopViewController(void) {
 @property (nonatomic, strong) UILabel *roomValLabel;
 @property (nonatomic, strong) UISlider *roomSlider;
 
+@property (nonatomic, strong) UILabel *distTitleLabel;
+@property (nonatomic, strong) UIButton *distMinusBtn;
+@property (nonatomic, strong) UIButton *distPlusBtn;
+@property (nonatomic, strong) UILabel *distValLabel;
+@property (nonatomic, strong) UISlider *distSlider;
+
+@property (nonatomic, strong) UILabel *preampTitleLabel;
+@property (nonatomic, strong) UIButton *preampMinusBtn;
+@property (nonatomic, strong) UIButton *preampPlusBtn;
+@property (nonatomic, strong) UILabel *preampValLabel;
+@property (nonatomic, strong) UISlider *preampSlider;
+
 @property (nonatomic, strong) UILabel *eqTitleLabel;
 @property (nonatomic, strong) UIButton *flatBtn;
 @property (nonatomic, strong) YTRevEQStrip *eqStrip;
@@ -308,18 +321,25 @@ static UIViewController *AppTopViewController(void) {
 @property (nonatomic, strong) UILabel *presetTitleLabel;
 @property (nonatomic, strong) UISegmentedControl *presetControl;
 
+@property (nonatomic, strong) UIButton *irToggleBtn;
+@property (nonatomic, strong) UIButton *irImportBtn;
+@property (nonatomic, strong) UIButton *irClearBtn;
+@property (nonatomic, strong) UILabel *irStatusLabel;
+
 @property (nonatomic, strong) UIButton *resetBtn;
 @property (nonatomic, copy) void (^closeHandler)(void);
 @property (nonatomic, copy) void (^enabledChanged)(void);
+@property (nonatomic, copy) void (^importIRHandler)(void);
 
 + (CGFloat)preferredHeight;
 - (void)refreshValues;
+- (void)refreshIRStatus;
 @end
 
 @implementation YTRevHUDView
 
 static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlockGap = 4.0f, kStripH = 22.0f,
-                     kPresetH = 18.0f, kResetH = 20.0f;
+                     kPresetH = 18.0f, kIRH = 20.0f, kIRStatusH = 12.0f, kResetH = 20.0f;
 
 - (UILabel *)rowLabel:(NSString *)text {
     UILabel *l = [[UILabel alloc] init];
@@ -419,19 +439,33 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
         _pitchValLabel = [self valueLabel];
         _pitchSlider = [self sliderFrom:-4.0f to:4.0f action:@selector(pitchChanged:) thumb:thumb label:@"Pitch"];
 
-        // Reverb mix: 0 ... 100% wet in 8% steps (dry = 100% - wet)
-        _mixTitleLabel = [self rowLabel:@"Reverb"];
-        _mixMinusBtn = [self stepButton:@"-" action:@selector(mixMinusTapped) label:@"Less reverb"];
-        _mixPlusBtn = [self stepButton:@"+" action:@selector(mixPlusTapped) label:@"More reverb"];
+        // Mix: 0 ... 100% equal-power (FabFilter Pro-R / taurusspottweak style) in 8% steps
+        _mixTitleLabel = [self rowLabel:@"Mix"];
+        _mixMinusBtn = [self stepButton:@"-" action:@selector(mixMinusTapped) label:@"Less mix"];
+        _mixPlusBtn = [self stepButton:@"+" action:@selector(mixPlusTapped) label:@"More mix"];
         _mixValLabel = [self valueLabel];
-        _mixSlider = [self sliderFrom:0.0f to:1.0f action:@selector(mixChanged:) thumb:thumb label:@"Reverb mix"];
+        _mixSlider = [self sliderFrom:0.0f to:1.0f action:@selector(mixChanged:) thumb:thumb label:@"Mix"];
 
-        // Room size: 0.10 ... 0.98 in 0.08 steps
-        _roomTitleLabel = [self rowLabel:@"Room"];
-        _roomMinusBtn = [self stepButton:@"-" action:@selector(roomMinusTapped) label:@"Smaller room"];
-        _roomPlusBtn = [self stepButton:@"+" action:@selector(roomPlusTapped) label:@"Bigger room"];
+        // Space: 0.3 ... 8.0 s (Geode / FabFilter Pro-R Space) in 0.1 s steps
+        _roomTitleLabel = [self rowLabel:@"Space"];
+        _roomMinusBtn = [self stepButton:@"-" action:@selector(roomMinusTapped) label:@"Smaller space"];
+        _roomPlusBtn = [self stepButton:@"+" action:@selector(roomPlusTapped) label:@"Larger space"];
         _roomValLabel = [self valueLabel];
-        _roomSlider = [self sliderFrom:0.1f to:0.98f action:@selector(roomChanged:) thumb:thumb label:@"Room size"];
+        _roomSlider = [self sliderFrom:0.3f to:8.0f action:@selector(roomChanged:) thumb:thumb label:@"Space"];
+
+        // Decay rate: 25 ... 400% (Geode / FabFilter Pro-R Decay Rate) in 10% steps
+        _distTitleLabel = [self rowLabel:@"Decay"];
+        _distMinusBtn = [self stepButton:@"-" action:@selector(distMinusTapped) label:@"Shorter decay"];
+        _distPlusBtn = [self stepButton:@"+" action:@selector(distPlusTapped) label:@"Longer decay"];
+        _distValLabel = [self valueLabel];
+        _distSlider = [self sliderFrom:25.0f to:400.0f action:@selector(distChanged:) thumb:thumb label:@"Decay rate"];
+
+        // Preamp: -12 ... +12 dB in 0.5 dB steps (matching taurusspottweak SGKeyDSPPostGain)
+        _preampTitleLabel = [self rowLabel:@"Preamp"];
+        _preampMinusBtn = [self stepButton:@"-" action:@selector(preampMinusTapped) label:@"Lower preamp"];
+        _preampPlusBtn = [self stepButton:@"+" action:@selector(preampPlusTapped) label:@"Raise preamp"];
+        _preampValLabel = [self valueLabel];
+        _preampSlider = [self sliderFrom:-12.0f to:12.0f action:@selector(preampChanged:) thumb:thumb label:@"Preamp"];
 
         // EQ: strip picks the band; Freq moves it 1/12 octave per tap (between its neighbours), Gain 1 dB per tap
         _eqTitleLabel = [self rowLabel:@"EQ"];
@@ -470,9 +504,44 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
         [_presetControl addTarget:self action:@selector(presetChanged:) forControlEvents:UIControlEventValueChanged];
         [_contentContainer addSubview:_presetControl];
 
+        _irToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _irToggleBtn.titleLabel.font = [UIFont systemFontOfSize:8.5f weight:UIFontWeightBold];
+        _irToggleBtn.layer.cornerRadius = 4.0f;
+        _irToggleBtn.accessibilityLabel = @"Impulse response enabled by default";
+        [_irToggleBtn addTarget:self action:@selector(irToggleTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_contentContainer addSubview:_irToggleBtn];
+
+        _irImportBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _irImportBtn.titleLabel.font = [UIFont systemFontOfSize:8.5f weight:UIFontWeightMedium];
+        _irImportBtn.titleLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+        [_irImportBtn setTitleColor:[UIColor colorWithWhite:0.90f alpha:1.0f] forState:UIControlStateNormal];
+        _irImportBtn.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.08f];
+        _irImportBtn.layer.cornerRadius = 4.0f;
+        _irImportBtn.accessibilityLabel = @"Import IRS impulse response";
+        [_irImportBtn addTarget:self action:@selector(irImportTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_contentContainer addSubview:_irImportBtn];
+
+        _irClearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_irClearBtn setTitle:@"✕" forState:UIControlStateNormal];
+        [_irClearBtn setTitleColor:[UIColor colorWithWhite:0.80f alpha:1.0f] forState:UIControlStateNormal];
+        _irClearBtn.titleLabel.font = [UIFont systemFontOfSize:9.0f weight:UIFontWeightSemibold];
+        _irClearBtn.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.08f];
+        _irClearBtn.layer.cornerRadius = 4.0f;
+        _irClearBtn.accessibilityLabel = @"Clear impulse response";
+        [_irClearBtn addTarget:self action:@selector(irClearTapped) forControlEvents:UIControlEventTouchUpInside];
+        [_contentContainer addSubview:_irClearBtn];
+
+        _irStatusLabel = [[UILabel alloc] init];
+        _irStatusLabel.font = [UIFont monospacedDigitSystemFontOfSize:7.5f weight:UIFontWeightRegular];
+        _irStatusLabel.textColor = [UIColor colorWithWhite:0.75f alpha:1.0f];
+        _irStatusLabel.adjustsFontSizeToFitWidth = YES;
+        _irStatusLabel.minimumScaleFactor = 0.65f;
+        _irStatusLabel.textAlignment = NSTextAlignmentLeft;
+        [_contentContainer addSubview:_irStatusLabel];
+
         _resetBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_resetBtn setTitle:@"Reset" forState:UIControlStateNormal];
-        _resetBtn.accessibilityHint = @"Pitch, reverb and room to defaults, processing on, EQ preset 1";
+        _resetBtn.accessibilityHint = @"Pitch, mix, space, decay and preamp to defaults, processing on, EQ preset 1";
         [_resetBtn setTitleColor:[UIColor colorWithWhite:0.75f alpha:1.0f] forState:UIControlStateNormal];
         _resetBtn.titleLabel.font = [UIFont systemFontOfSize:8.5f weight:UIFontWeightMedium];
         _resetBtn.backgroundColor = [UIColor colorWithWhite:1.0f alpha:0.07f];
@@ -526,7 +595,7 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
     y += 4.5f;
 
     CGFloat rowH = kRowH, sliderH = kSliderH, rowSpacing = kRowSpacing, blockGap = kBlockGap;
-    CGFloat labelW = 32.0f, btnW = 14.0f, btnH = 13.0f, btnGap = 2.5f;
+    CGFloat labelW = 38.0f, btnW = 14.0f, btnH = 13.0f, btnGap = 2.5f;
     CGFloat minusX = pad + labelW + 1.0f, plusX = minusX + btnW + btnGap, valX = plusX + btnW + 3.0f;
     CGFloat valW = (pad + w) - valX;
 
@@ -545,6 +614,8 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
         @[_pitchTitleLabel, _pitchMinusBtn, _pitchPlusBtn, _pitchValLabel, _pitchSlider],
         @[_mixTitleLabel, _mixMinusBtn, _mixPlusBtn, _mixValLabel, _mixSlider],
         @[_roomTitleLabel, _roomMinusBtn, _roomPlusBtn, _roomValLabel, _roomSlider],
+        @[_distTitleLabel, _distMinusBtn, _distPlusBtn, _distValLabel, _distSlider],
+        @[_preampTitleLabel, _preampMinusBtn, _preampPlusBtn, _preampValLabel, _preampSlider],
     ]);
 
     _eqTitleLabel.frame = CGRectMake(pad, y, labelW, rowH);
@@ -561,13 +632,20 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
     _presetTitleLabel.frame = CGRectMake(pad, y, labelW, kPresetH);
     _presetControl.frame = CGRectMake(pad + labelW + 1.0f, y, w - labelW - 1.0f, kPresetH);
     y += kPresetH + 4.0f;
+    CGFloat irToggleW = 40.0f, irClearW = 20.0f, irGap = 3.0f;
+    _irToggleBtn.frame = CGRectMake(pad, y, irToggleW, kIRH);
+    _irClearBtn.frame = CGRectMake(pad + w - irClearW, y, irClearW, kIRH);
+    _irImportBtn.frame = CGRectMake(pad + irToggleW + irGap, y, w - irToggleW - irClearW - irGap * 2.0f, kIRH);
+    y += kIRH + 2.0f;
+    _irStatusLabel.frame = CGRectMake(pad, y, w, kIRStatusH);
+    y += kIRStatusH + 3.0f;
     _resetBtn.frame = CGRectMake(pad, y, w, kResetH);
 }
 
-// Same metrics as layoutSubviews: header, 5 slider rows (pitch, reverb, room, freq, gain), EQ label + strip, presets, reset.
+// Same metrics as layoutSubviews: header, 7 slider rows (pitch, mix, space, decay, preamp, freq, gain), EQ label + strip, presets, IR row + status, reset.
 + (CGFloat)preferredHeight {
-    return 7.0f + 20.0f + 3.0f + 4.5f + 5.0f * (kRowH + kRowSpacing + kSliderH + kBlockGap) +
-           (kRowH + kRowSpacing + kStripH + kBlockGap) + 1.0f + kPresetH + 4.0f + kResetH + 7.0f;
+    return 7.0f + 20.0f + 3.0f + 4.5f + 7.0f * (kRowH + kRowSpacing + kSliderH + kBlockGap) +
+           (kRowH + kRowSpacing + kStripH + kBlockGap) + 1.0f + kPresetH + 4.0f + kIRH + 2.0f + kIRStatusH + 3.0f + kResetH + 7.0f;
 }
 
 - (void)showPitch:(float)p {
@@ -579,14 +657,49 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
 
 - (void)showWet:(float)wet {
     self.mixSlider.value = wet;
-    self.mixValLabel.text = [NSString stringWithFormat:@"Dry %.0f%% / Wet %.0f%%", (1.0f - wet) * 100.0f, wet * 100.0f];
-    self.mixSlider.accessibilityValue = [NSString stringWithFormat:@"%.0f percent wet", wet * 100.0f];
+    self.mixValLabel.text = [NSString stringWithFormat:@"%.0f%%", wet * 100.0f];
+    self.mixSlider.accessibilityValue = [NSString stringWithFormat:@"%.0f percent", wet * 100.0f];
 }
 
-- (void)showRoom:(float)room {
-    self.roomSlider.value = room;
-    self.roomValLabel.text = [NSString stringWithFormat:@"%.2f", room];
-    self.roomSlider.accessibilityValue = self.roomValLabel.text;
+- (void)showRoom:(float)seconds {
+    self.roomSlider.value = seconds;
+    self.roomValLabel.text = [NSString stringWithFormat:@"%.1f s", seconds];
+    self.roomSlider.accessibilityValue = [NSString stringWithFormat:@"%.1f seconds", seconds];
+}
+
+- (void)showDist:(float)percent {
+    self.distSlider.value = percent;
+    self.distValLabel.text = [NSString stringWithFormat:@"%.0f%%", percent];
+    self.distSlider.accessibilityValue = [NSString stringWithFormat:@"%.0f percent", percent];
+}
+
+- (void)showPreamp:(float)dB {
+    self.preampSlider.value = dB;
+    self.preampValLabel.text = fabsf(dB) < 0.05f ? @"0.0 dB" : [NSString stringWithFormat:@"%+0.1f dB", dB];
+    self.preampSlider.accessibilityValue = [NSString stringWithFormat:@"%@ decibels", fabsf(dB) < 0.05f ? @"0" :
+                                            [NSString stringWithFormat:@"%+0.1f", dB]];
+}
+
+- (void)refreshIRStatus {
+    NSString *status = YTReverb_GetIRStatus() ?: @"";
+    _irStatusLabel.text = status;
+    _irStatusLabel.textColor = [status hasPrefix:@"ERR"] ? [UIColor colorWithRed:1.0f green:0.45f blue:0.45f alpha:1.0f]
+                             : [status hasPrefix:@"OK "] ? ACCENT_COLOR
+                             : [UIColor colorWithWhite:0.75f alpha:1.0f];
+}
+
+- (void)showIR {
+    NSString *name = YTReverb_GetIRName();
+    BOOL hasIR = name.length > 0;
+    BOOL on = YTReverb_IsIREnabled();
+    [_irToggleBtn setTitle:(on ? @"IR On" : @"IR Off") forState:UIControlStateNormal];
+    [_irToggleBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    _irToggleBtn.backgroundColor = (hasIR && on) ? ACCENT_COLOR : [UIColor colorWithWhite:1.0f alpha:on ? 0.16f : 0.08f];
+    _irToggleBtn.accessibilityValue = on ? @"On" : @"Off";
+    [_irImportBtn setTitle:(hasIR ? name : @"Import .irs") forState:UIControlStateNormal];
+    _irClearBtn.enabled = hasIR;
+    _irClearBtn.alpha = hasIR ? 1.0f : 0.35f;
+    [self refreshIRStatus];
 }
 
 // Selected band -> Freq and Gain rows (the Freq slider spans only where this band may move: between its neighbours).
@@ -612,8 +725,25 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
     self.presetControl.selectedSegmentIndex = YTReverb_GetPreset();
     [self showPitch:YTReverb_GetPitch()];
     [self showWet:YTReverb_GetWet()];
-    [self showRoom:YTReverb_GetRoomSize()];
+    [self showRoom:YTReverb_GetSpace()];
+    [self showDist:YTReverb_GetDecayRate()];
+    [self showPreamp:YTReverb_GetPreamp()];
+    [self showIR];
     [self showBand];
+}
+
+- (void)irToggleTapped {
+    YTReverb_SetIREnabled(!YTReverb_IsIREnabled());
+    [self showIR];
+}
+
+- (void)irImportTapped {
+    if (self.importIRHandler) self.importIRHandler();
+}
+
+- (void)irClearTapped {
+    YTReverb_ClearIR();
+    [self showIR];
 }
 
 - (void)enableToggled:(UISwitch *)sender {
@@ -647,15 +777,42 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
 }
 
 - (void)roomStep:(float)delta {
-    float room = roundf(fmaxf(0.10f, fminf(0.98f, YTReverb_GetRoomSize() + delta)) * 100.0f) / 100.0f;
-    YTReverb_SetRoomSize(room);
-    [self showRoom:room];
+    float s = roundf(fmaxf(0.3f, fminf(8.0f, YTReverb_GetSpace() + delta)) * 10.0f) / 10.0f;
+    YTReverb_SetSpace(s);
+    [self showRoom:s];
 }
-- (void)roomMinusTapped { [self roomStep:-0.08f]; }
-- (void)roomPlusTapped { [self roomStep:0.08f]; }
+- (void)roomMinusTapped { [self roomStep:-0.1f]; }
+- (void)roomPlusTapped { [self roomStep:0.1f]; }
 - (void)roomChanged:(UISlider *)sender {
-    YTReverb_SetRoomSize(sender.value);
-    [self showRoom:sender.value];
+    float s = roundf(sender.value * 10.0f) / 10.0f;
+    YTReverb_SetSpace(s);
+    [self showRoom:s];
+}
+
+- (void)distStep:(float)delta {
+    float d = roundf(fmaxf(25.0f, fminf(400.0f, YTReverb_GetDecayRate() + delta)));
+    YTReverb_SetDecayRate(d);
+    [self showDist:d];
+}
+- (void)distMinusTapped { [self distStep:-10.0f]; }
+- (void)distPlusTapped { [self distStep:10.0f]; }
+- (void)distChanged:(UISlider *)sender {
+    float d = roundf(sender.value);
+    YTReverb_SetDecayRate(d);
+    [self showDist:d];
+}
+
+- (void)preampStep:(float)delta {
+    float db = roundf(fmaxf(-12.0f, fminf(12.0f, YTReverb_GetPreamp() + delta)) * 2.0f) * 0.5f;
+    YTReverb_SetPreamp(db);
+    [self showPreamp:db];
+}
+- (void)preampMinusTapped { [self preampStep:-0.5f]; }
+- (void)preampPlusTapped { [self preampStep:0.5f]; }
+- (void)preampChanged:(UISlider *)sender {
+    float db = roundf(sender.value * 2.0f) * 0.5f;
+    YTReverb_SetPreamp(db);
+    [self showPreamp:db];
 }
 
 - (void)freqStep:(int)direction {
@@ -715,11 +872,12 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
 // ============================================================================
 // Manager
 // ============================================================================
-@interface YTRevHUDManager : NSObject
+@interface YTRevHUDManager : NSObject <UIDocumentPickerDelegate>
 @property (nonatomic, strong) YTRevOverlayWindow *overlayWindow;
 @property (nonatomic, strong) YTRevFloatingButton *floatingButton;
 @property (nonatomic, strong) YTRevHUDView *hudView;
 @property (nonatomic, assign) BOOL isHUDVisible;
+@property (nonatomic, strong) NSTimer *irTimer;
 + (instancetype)sharedManager;
 - (void)startOverlay;
 @end
@@ -800,7 +958,12 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
         self.hudView.enabledChanged = ^{
             [weakSelf.floatingButton refreshAppearance];
         };
+        self.hudView.importIRHandler = ^{
+            [weakSelf presentIRPicker];
+        };
     } else {
+        // Reset scale transform before assigning frame; otherwise UIKit divides bounds by 0.85 on every reopen/IR import.
+        self.hudView.transform = CGAffineTransformIdentity;
         self.hudView.frame = frame;
         [self.hudView refreshValues];
     }
@@ -811,6 +974,12 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
     self.hudView.alpha = 0.0f;
     self.hudView.transform = CGAffineTransformMakeScale(0.85f, 0.85f);
     self.isHUDVisible = YES;
+    [self.hudView refreshIRStatus];
+    [self.irTimer invalidate];
+    __weak typeof(self) timerSelf = self;
+    self.irTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        [timerSelf.hudView refreshIRStatus];
+    }];
     [UIView animateWithDuration:0.25 delay:0 usingSpringWithDamping:0.85f initialSpringVelocity:0.5f
                         options:UIViewAnimationOptionCurveEaseOut animations:^{
         self.hudView.alpha = 1.0f;
@@ -821,12 +990,49 @@ static const CGFloat kRowH = 14.0f, kSliderH = 14.0f, kRowSpacing = 2.0f, kBlock
 - (void)hideHUD {
     if (!self.isHUDVisible) return;
     self.isHUDVisible = NO;
+    [self.irTimer invalidate];
+    self.irTimer = nil;
     [UIView animateWithDuration:0.2 animations:^{
         self.hudView.alpha = 0.0f;
         self.hudView.transform = CGAffineTransformMakeScale(0.85f, 0.85f);
     } completion:^(BOOL finished) {
         if (!self.isHUDVisible) [self.hudView removeFromSuperview];  // not if it was reopened meanwhile
     }];
+}
+
+- (void)presentIRPicker {
+    UIViewController *top = AppTopViewController();
+    if (!top) return;
+    [self hideHUD];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[UTTypeAudio, UTTypeData] asCopy:YES];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [top presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    if (!url) return;
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSString *err = nil;
+    BOOL ok = YTReverb_ImportIR(url.path, &err);
+    if (scoped) [url stopAccessingSecurityScopedResource];
+    if (!ok) {
+        UIViewController *top = AppTopViewController();
+        if (top) {
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IR import failed"
+                                                                           message:(err ?: @"Could not load file.")
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [top presentViewController:alert animated:YES completion:nil];
+        }
+    }
+    [self showHUD];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    [self showHUD];
 }
 
 @end

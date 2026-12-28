@@ -63,8 +63,8 @@ jobs:
       - name: Build YTReverb.dylib
         run: |
           # build-dylib.sh's speed argument is unused here; -O2 keeps the per-sample DSP cheap.
-          EXTRA_CFLAGS="-O2 -framework AVFoundation -framework AudioToolbox -framework MediaToolbox -framework CoreMedia" \
-            bash tools/build-dylib.sh 1.0 out/YTReverb/YTReverb.dylib YTReverb/YTReverb.m YTReverb/YTReverbUI.m
+          EXTRA_CFLAGS="-O2 -lc++ -framework AVFoundation -framework AudioToolbox -framework MediaToolbox -framework CoreMedia -framework Accelerate -framework UniformTypeIdentifiers" \
+            bash tools/build-dylib.sh 1.0 out/YTReverb/YTReverb.dylib YTReverb/YTReverb.m YTReverb/YTReverbConvolver.m YTReverb/YTReverbGeode.mm YTReverb/YTReverbUI.m
 
       - name: Check it can load in LiveContainer
         run: python3 tools/check-dylib.py out/YTReverb/YTReverb.dylib

@@ -10,10 +10,14 @@ void YTReverb_SetEnabled(bool enabled);           // master switch (off = audio 
 bool YTReverb_IsEnabled(void);
 void YTReverb_SetPitch(float semitones);          // -4 ... +4, tempo unchanged
 float YTReverb_GetPitch(void);
-void YTReverb_SetWetDry(float wet, float dry);    // 0 ... 1 each (the HUD always passes dry = 1 - wet)
+void YTReverb_SetWetDry(float wet, float dry);    // 0 ... 1; DSP uses equal-power cos/sin Mix from wet (dry kept for API compat)
 float YTReverb_GetWet(void);
-void YTReverb_SetRoomSize(float roomSize);        // 0.10 ... 0.98
-float YTReverb_GetRoomSize(void);
+void YTReverb_SetSpace(float seconds);            // 0.3 ... 8.0 s (Geode / FabFilter Pro-R Space)
+float YTReverb_GetSpace(void);
+void YTReverb_SetDecayRate(float percent);        // 25 ... 400 % (Geode / FabFilter Pro-R Decay Rate)
+float YTReverb_GetDecayRate(void);
+void YTReverb_SetPreamp(float dB);                // -12 ... +12 dB, smoothed before lookahead peak limiter
+float YTReverb_GetPreamp(void);
 
 // EQ: 16 peaking bands on the final mix. Default bands 25 Hz ... 16 kHz, all 0 dB (= audio untouched).
 void YTReverb_SetEQGain(int band, float dB);      // -12 ... +12
@@ -24,8 +28,17 @@ void YTReverb_GetEQFreqRange(int band, float *minHz, float *maxHz);  // between 
 void YTReverb_FlatEQ(void);                       // every band of the selected EQ preset to 0 dB (frequencies kept)
 
 // EQ presets: each keeps the 16 band frequencies and gains, and starts flat (= EQ off, the default).
-// Selecting one loads it; later EQ changes save into it. Pitch, reverb and room are not part of a preset.
+// Selecting one loads it; later EQ changes save into it. Pitch, mix, space, decay and preamp are not part of a preset.
 void YTReverb_SelectPreset(int index);            // 0 ... YTREVERB_PRESETS - 1
 int YTReverb_GetPreset(void);
-void YTReverb_ResetDefaults(void);                // pitch -0.4, wet 35%, room 0.65, processing on, and selects EQ
-                                                  // preset 1 as saved (its bands are not changed)
+void YTReverb_ResetDefaults(void);                // pitch -0.4, mix 35%, space 1.2 s, decay 100%, preamp 0 dB, processing on,
+                                                  // and selects EQ preset 1 as saved (its bands are not changed)
+
+// Impulse response (.irs / .wav / .flac): runs independently in parallel with Geode reverb when enabled and loaded.
+// Persists in Documents/YTReverb/ and defaults to enabled on launch once imported.
+bool YTReverb_ImportIR(NSString *sourcePath, NSString **errorOut);
+void YTReverb_ClearIR(void);
+void YTReverb_SetIREnabled(bool enabled);
+bool YTReverb_IsIREnabled(void);
+NSString *YTReverb_GetIRName(void);               // nil when no IR is imported
+NSString *YTReverb_GetIRStatus(void);             // live status / error / block count / wet peak
